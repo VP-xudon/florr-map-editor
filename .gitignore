@@ -1,0 +1,10 @@
+# 测试产物 / 临时文件
+test/shots/
+test/prof*/
+test/out_test*.tmj*
+test/*.tmj.bak
+*.log
+.DS_Store
+Thumbs.db
+node_modules/
+config.json
