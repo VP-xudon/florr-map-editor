@@ -10,19 +10,24 @@ const PORT = 8098;
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
 
 (async () => {
-  const srv = http.createServer((req, res) => {
-    let u = decodeURIComponent(req.url.split('?')[0]);
-    if (u === '/') u = '/index.html';
-    const f = path.join(ROOT, u);
-    if (!f.startsWith(ROOT) || !fs.existsSync(f) || !fs.statSync(f).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('404'); return; }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' });
-    fs.createReadStream(f).pipe(res);
-  });
-  await new Promise((r) => srv.listen(PORT, '127.0.0.1', r));
+  // ME_URL=https://vp-xudon.github.io/florr-map-editor/ 可直接验收已部署的在线站点；不设则起本地纯静态服务器
+  const LIVE = process.env.ME_URL || '';
+  let srv = null;
+  if (!LIVE) {
+    srv = http.createServer((req, res) => {
+      let u = decodeURIComponent(req.url.split('?')[0]);
+      if (u === '/') u = '/index.html';
+      const f = path.join(ROOT, u);
+      if (!f.startsWith(ROOT) || !fs.existsSync(f) || !fs.statSync(f).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('404'); return; }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' });
+      fs.createReadStream(f).pipe(res);
+    });
+    await new Promise((r) => srv.listen(PORT, '127.0.0.1', r));
+  }
   const b = await launch({ width: 1600, height: 950, port: 9496 });
   const log = (...a) => console.log(...a);
   try {
-    await b.goto('http://127.0.0.1:' + PORT + '/');
+    await b.goto(LIVE || ('http://127.0.0.1:' + PORT + '/'));
     await b.waitFor('!!(window.__editor && window.__editor.staticMode === true)', 10000);
     log('1) static mode detected:', await b.eval(`__editor.staticMode`), '| static row visible:', await b.eval(`!document.getElementById('dbRowStatic').classList.contains('hidden')`), '| server row hidden:', await b.eval(`document.getElementById('dbRowServer').classList.contains('hidden')`), '| pick button:', await b.eval(`document.getElementById('btnPickAssetsDir').textContent`));
     await b.screenshot(path.join(__dirname, 'shots', '71-static-start.png'));
@@ -66,9 +71,8 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
     // 新建地图（tileset 引用按 assets 相对路径计算）
     const ref = await b.eval(`(async function(){
       const app=__editor; app.doc.dirty=false;
-      const doc = DOC.createDoc ? null : null;
       return app.computeTilesetRef();
-    })()`).catch(() => null);
+    })()`);
     log('6) tileset ref for new map (static):', ref);
     const errs = b.consoleErrors();
     log('console errors:', errs.length ? errs.join('\n') : 'none');
@@ -77,5 +81,5 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
     try { await b.screenshot(path.join(__dirname, 'shots', 'err-static.png')); } catch (e2) { /* ignore */ }
     console.log('console errors:', b.consoleErrors().join('\n'));
     process.exitCode = 1;
-  } finally { await b.close(); srv.close(); }
+  } finally { await b.close(); if (srv) srv.close(); }
 })();

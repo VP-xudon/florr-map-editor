@@ -191,7 +191,8 @@ florr-map-editor/
 - 测试脚本在 `test/`（需要本机 Edge/Chrome；素材文件夹默认取 `../florr2/assets`，可用环境变量 `ME_ASSETS` 指定任意 assets 文件夹）：
   ```bash
   ME_ASSETS=/path/to/assets node test/test11.js   # assets 扫描 / 预设提取 / 多边形与智能生成区
-  node test/static-test.js                        # 静态托管模式（纯静态服务器 + 文件夹选择器）
+  node test/static-test.js                        # 静态托管模式（本地纯静态服务器 + 文件夹选择器）
+  ME_URL=https://vp-xudon.github.io/florr-map-editor/ node test/static-test.js   # 直接验收已部署的在线站点
   ```
 - 部署：仓库根目录即站点根，GitHub Pages 直接发布 `main` 分支根目录即可（无需构建）。
 
