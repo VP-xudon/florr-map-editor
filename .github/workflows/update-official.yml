@@ -2,6 +2,8 @@ name: Update official florr.io manifest
 
 # 定时抓取 florr.io 首页的 versionHash 与官方地图 / 瓦片库名单，更新 official.json。
 # 在线素材库（静态托管模式）靠这个同源文件拿到官方版本号，再直连 static.florr.io（带 CORS）。
+# 注意：florr.io 首页有 Cloudflare 质询，GitHub Actions 机房 IP 经常拿不到；拿不到时脚本会保留现有
+# official.json（静态站继续用当前快照），不会让任务报红。本地服务模式 / 浏览器直连则总是现取。
 on:
   schedule:
     - cron: '*/30 * * * *'
@@ -16,7 +18,11 @@ permissions:
 
 jobs:
   update:
-    runs-on: ubuntu-latest
+    # 用 Windows runner：系统 curl 走 Schannel TLS，比 Ubuntu runner 的 OpenSSL 更容易通过 Cloudflare 质询
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
