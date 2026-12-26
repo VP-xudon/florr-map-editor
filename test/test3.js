@@ -31,7 +31,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
       };
       const results = [];
       for (const m of maps) {
-        const orig = JSON.parse(await (await fetch('/api/editor/file?dir=assets&path=' + encodeURIComponent(m.rel))).text());
+        const orig = JSON.parse(await app.db.readText(m.rel));
         const doc = await DOC.importTmj(orig, { name: m.name, path: m.rel }, app.db);
         const out = await DOC.exportTmj(doc, app.db);
         let diffs = [], objDiffs = [];

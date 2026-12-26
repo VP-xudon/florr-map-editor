@@ -75,7 +75,7 @@
       if (!dir) { UI.setDbStatus('请输入或浏览选择一个 assets 文件夹', 'err'); return; }
       UI.setDbStatus('正在扫描 assets 文件夹…');
       try {
-        const db = await DB.loadDatabase(dir, (done, total) => UI.setDbStatus('载入瓦片 ' + done + ' / ' + total + '…'));
+        const db = await DB.loadDatabase(dir, (done, total, text) => UI.setDbStatus(text || ('载入瓦片 ' + done + ' / ' + total + '…')));
         this.db = db;
         COL.reset(); Render.resetCaches();
         UI.setDbStatus('正在分析已有地图（提取参数名 / 取值 / 生成区预设）…');
@@ -94,7 +94,7 @@
       if (!fileList || !fileList.length) { UI.setDbStatus('没有选择文件', 'err'); return; }
       UI.setDbStatus('正在读取本地 assets 文件夹…');
       try {
-        const db = await DB.loadDatabaseFromFiles(fileList, (done, total) => UI.setDbStatus('载入瓦片 ' + done + ' / ' + total + '…'));
+        const db = await DB.loadDatabaseFromFiles(fileList, (done, total, text) => UI.setDbStatus(text || ('载入瓦片 ' + done + ' / ' + total + '…')));
         this.db = db;
         COL.reset(); Render.resetCaches();
         UI.setDbStatus('正在分析已有地图（提取参数名 / 取值 / 生成区预设）…');
@@ -108,10 +108,41 @@
         UI.setDbStatus('✗ ' + e.message, 'err');
       }
     },
-    // 从 assets 文件夹里已有地图 + registry.js 自动提取：参数名 / 取值、物种、生成区预设等
-    async extractMeta() {
+    // 在线素材库（florr 官方 CDN）：即取即用、只读（不能写回素材库，保存 = 下载 tmj 到本地）
+    async loadOnline() {
+      UI.setDbStatus('正在连接 florr 官方素材库…');
+      try {
+        const db = await DB.loadDatabaseOnline({ server: !this.staticMode }, (done, total, text) => {
+          UI.setDbStatus(text || ('载入瓦片 ' + done + ' / ' + total + '…'));
+        });
+        this.db = db;
+        COL.reset(); Render.resetCaches();
+        this.meta = this.quickMeta(db);
+        UI.onDbLoaded(db, this.meta);
+        if (this.doc) { this.doc = null; this.setDocless(); UI.renderAll(); UI.showStart(true); }
+        this.requestRender();
+        this.refreshMetaAsync();
+      } catch (e) {
+        console.error(e);
+        UI.setDbStatus('✗ 在线素材库载入失败：' + e.message, 'err');
+      }
+    },
+    // 在线素材库的地图很大：先让界面就绪，再在后台挑几张官方地图分析（生成区预设 / 物种 / 属性）
+    async refreshMetaAsync() {
       const db = this.db;
-      const meta = {
+      if (!db || !db.metaMaps || !db.metaMaps.length) return;
+      const token = (this._metaToken = (this._metaToken || 0) + 1);
+      try {
+        const meta = await this.extractMeta({ rels: db.metaMaps });
+        if (this._metaToken !== token || this.db !== db) return;
+        this.meta = meta;
+        UI.onMetaUpdated(db, meta);
+        if (this.doc) UI.renderInspector();
+      } catch (e) { console.warn('[online meta]', e); }
+    },
+    // 从 assets 文件夹里已有地图 + registry.js 自动提取：参数名 / 取值、物种、生成区预设等
+    _newMeta(db) {
+      return {
         maps: 0,
         mapPropVals: new Map(), layerPropVals: new Map(), objPropVals: new Map(),
         tileLayerNames: new Map(), objectLayerNames: new Map(), objectTypes: new Map(),
@@ -119,9 +150,43 @@
         warpMaps: new Map(), warpPoints: new Map(), checkpointLevels: new Map(),
         registryMobs: db.registryMobs || [],
       };
+    },
+    quickMeta(db) { return this._finishMeta(this._newMeta(db)); },
+    _finishMeta(meta) {
+      meta.spawnPresets = [...meta.spawnPresetMap.values()]
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 40)
+        .map((p) => ({ values: p.values, count: p.count, label: this.presetLabel(p.values) }));
+      for (const rm of meta.registryMobs) {
+        let si = meta.species.get(rm.slug);
+        if (!si) { si = { count: 0, weights: new Set(), name: rm.name }; meta.species.set(rm.slug, si); }
+        else if (!si.name) si.name = rm.name;
+      }
+      meta.speciesList = [...meta.species.entries()]
+        .map(([slug, v]) => ({ slug, count: v.count, name: v.name || '', weights: [...v.weights] }))
+        .sort((a, b) => (b.count - a.count) || ((b.name ? 1 : 0) - (a.name ? 1 : 0)) || a.slug.localeCompare(b.slug));
+      // 把 registry 里有但地图里没用过的物种也补进候选（排在后面）
+      const seenSp = new Set(meta.speciesList.map((x) => x.slug));
+      for (const rm of meta.registryMobs) if (!seenSp.has(rm.slug)) { seenSp.add(rm.slug); meta.speciesList.push({ slug: rm.slug, count: 0, name: rm.name, weights: [] }); }
+      meta.propValues = (type, name) => {
+        const info = meta.objectTypes.get(type);
+        const pi = info && info.props.get(name);
+        return pi ? [...pi.values.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]) : [];
+      };
+      meta.mapPropValues = (name) => { const m = meta.mapPropVals.get(name); return m ? [...m.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]) : []; };
+      meta.layerPropValues = (name) => { const m = meta.layerPropVals.get(name); return m ? [...m.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]) : []; };
+      meta.objPropValues = (type, name) => { const m = meta.objPropVals.get(type); const mm = m && m.get(name); return mm ? [...mm.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]) : []; };
+      meta.mapPropNames = [...meta.mapPropVals.keys()];
+      meta.layerPropNames = [...meta.layerPropVals.keys()];
+      meta.objPropNames = (type) => { const m = meta.objPropVals.get(type); return m ? [...m.keys()] : []; };
+      return meta;
+    },
+    async extractMeta(opts) {
+      const db = this.db;
+      const meta = this._newMeta(db);
       const inc = (map, key, n) => { if (key === undefined || key === null || key === '') return; map.set(key, (map.get(key) || 0) + (n || 1)); };
       const addVal = (valMap, name, val) => { let m = valMap.get(name); if (!m) { m = new Map(); valMap.set(name, m); } inc(m, String(val)); };
-      const maps = (db.maps || []).slice(0, 80);
+      const maps = (opts && opts.rels) ? opts.rels.map((rel) => ({ rel })) : (db.maps || []).slice(0, 80);
       for (const m of maps) {
         let tmj;
         try {
@@ -181,33 +246,7 @@
           }
         }
       }
-      meta.spawnPresets = [...meta.spawnPresetMap.values()]
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 40)
-        .map((p) => ({ values: p.values, count: p.count, label: this.presetLabel(p.values) }));
-      for (const rm of meta.registryMobs) {
-        let si = meta.species.get(rm.slug);
-        if (!si) { si = { count: 0, weights: new Set(), name: rm.name }; meta.species.set(rm.slug, si); }
-        else if (!si.name) si.name = rm.name;
-      }
-      meta.speciesList = [...meta.species.entries()]
-        .map(([slug, v]) => ({ slug, count: v.count, name: v.name || '', weights: [...v.weights] }))
-        .sort((a, b) => (b.count - a.count) || ((b.name ? 1 : 0) - (a.name ? 1 : 0)) || a.slug.localeCompare(b.slug));
-      // 把 registry 里有但地图里没用过的物种也补进候选（排在后面）
-      const seenSp = new Set(meta.speciesList.map((x) => x.slug));
-      for (const rm of meta.registryMobs) if (!seenSp.has(rm.slug)) { seenSp.add(rm.slug); meta.speciesList.push({ slug: rm.slug, count: 0, name: rm.name, weights: [] }); }
-      meta.propValues = (type, name) => {
-        const info = meta.objectTypes.get(type);
-        const pi = info && info.props.get(name);
-        return pi ? [...pi.values.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]) : [];
-      };
-      meta.mapPropValues = (name) => { const m = meta.mapPropVals.get(name); return m ? [...m.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]) : []; };
-      meta.layerPropValues = (name) => { const m = meta.layerPropVals.get(name); return m ? [...m.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]) : []; };
-      meta.objPropValues = (type, name) => { const m = meta.objPropVals.get(type); const mm = m && m.get(name); return mm ? [...mm.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]) : []; };
-      meta.mapPropNames = [...meta.mapPropVals.keys()];
-      meta.layerPropNames = [...meta.layerPropVals.keys()];
-      meta.objPropNames = (type) => { const m = meta.objPropVals.get(type); return m ? [...m.keys()] : []; };
-      return meta;
+      return this._finishMeta(meta);
     },
     presetLabel(values) {
       const v = values || {};
@@ -292,10 +331,13 @@
         UI.busy('生成预览…'); await frame();
         Render.draw(this);
         UI.renderAll(); UI.hideStart(); UI.hideBusy();
-        const srcName = String(doc.tilesetSource || '').split('/').pop();
-        const dbTsjName = String(this.db.tsjRel || '').split('/').pop();
-        if (srcName && dbTsjName && srcName !== dbTsjName) UI.toast('注意：地图引用的 tileset（' + srcName + '）与当前瓦片库（' + dbTsjName + '）文件名不同，仍按 gid 解析', 'err');
-        else UI.toast('已打开 ' + doc.name + '（' + doc.width + '×' + doc.height + '，' + doc.stack.length + ' 个图层）', 'ok');
+        const missing = [];
+        for (const e of doc.tilesetsRaw || []) {
+          const rel = this.db.tilesetRelFor ? this.db.tilesetRelFor(doc, e.source) : '';
+          if (rel && !this.db.tilesets.has(rel)) missing.push(String(e.source || '').split('/').pop());
+        }
+        if (missing.length) UI.toast('注意：地图引用的瓦片库 ' + missing.join('、') + ' 不在当前素材库里，对应瓦片无法显示', 'err');
+        else UI.toast('已打开 ' + doc.name + '（' + doc.width + '×' + doc.height + '，' + doc.stack.length + ' 个图层' + ((doc.tilesetsRaw || []).length > 1 ? '，' + doc.tilesetsRaw.length + ' 个瓦片库' : '') + '）', 'ok');
       } catch (e) {
         console.error(e); UI.hideBusy(); UI.toast('打开失败：' + e.message, 'err');
       }
@@ -922,7 +964,9 @@
         if (!mat) { UI.toast('先在左侧选一个材质作为装饰图块', 'err'); return; }
         layer = this.ensureObjectLayer('img');
         const tile = db.tilesById.get(mat.swatchTileId);
-        obj = { gid: doc.firstgid + tile.id, height: s.h, id: doc.nextObjectId++, name: '', rotation: 0, type: '', visible: true, width: s.w, x: s.x, y: s.y };
+        if (!tile) { UI.toast('当前材质没有可用瓦片', 'err'); return; }
+        const entry = db.ensureTilesetEntry ? db.ensureTilesetEntry(doc, tile.tsjRel) : { firstgid: doc.firstgid };
+        obj = { gid: ((entry.firstgid + tile.id) >>> 0), height: s.h, id: doc.nextObjectId++, name: '', rotation: 0, type: '', visible: true, width: s.w, x: s.x, y: s.y };
       } else {
         const selLayer = this.getSelectedLayer();
         layer = selLayer && selLayer.kind === 'object' ? selLayer : this.ensureObjectLayer('objects');
@@ -1397,7 +1441,7 @@
         const blob = new Blob([text], { type: 'application/json' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = (this.doc.name || 'map') + '.tmj';
+        a.download = String(this.doc.name || 'map').replace(/[\\/:*?"<>|]+/g, '_') + '.tmj';
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 4000);
         UI.toast(note || ('已导出 ' + a.download + '（' + (text.length / 1024).toFixed(0) + ' KB）'), 'ok');
@@ -1405,6 +1449,10 @@
     },
     async saveDoc() {
       if (!this.doc) return;
+      if (this.db && this.db.online) {
+        await this.exportDoc('在线素材库为只读：已下载 tmj 文件到本地（不会写回素材库）');
+        return;
+      }
       if (this.staticMode || (this.db && this.db.staticMode)) {
         await this.exportDoc('静态托管模式：已下载 tmj 文件（不会直接改写磁盘上的原文件；需要直接保存请本地运行 node server.js）');
         return;

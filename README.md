@@ -1,24 +1,37 @@
 # florr 通用地图编辑器（florr-map-editor）
 
-面向 florr 风格瓦片地图的独立编辑器：**自选 assets 文件夹 · 双表（整格表 + ¼ 格表）· 整格 / 偏移格双模式 · 自动描边 · 多边形 / 智能生成区 · 实际效果 / 黑白碰撞双视图 · 完整 tmj 读写**。
+面向 florr 风格瓦片地图的独立编辑器：**在线素材库（florr 官方 CDN，即取即用、只读）· 自选本地 assets 文件夹 · 多瓦片库官方地图 · 双表（整格表 + ¼ 格表）· 整格 / 偏移格双模式 · 自动描边 · 多边形 / 智能生成区 · 实际效果 / 黑白碰撞双视图 · 完整 tmj 读写**。
 
 在线使用：**https://vp-xudon.github.io/florr-map-editor/** （纯静态，浏览器内处理，不上传文件）
 源码：https://github.com/VP-xudon/florr-map-editor
 
 ---
 
-## 两种使用方式
+## 三种使用方式
 
-### 方式 A：在线直接用（静态托管，推荐给所有人）
+### 方式 A：在线素材库（即取即用，只读，无需本地素材）
+
+在启动页第 1 步直接点 **「使用在线素材库（florr 官方 CDN · 即取即用）」**（在线站点和本地服务模式都有这个按钮）：
+
+1. 自动获取 florr 官方当前版本号（静态托管读同源 `official.json`，本地服务走 `/api/editor/official` 实时抓取，都有兜底）。
+2. 从 `https://static.florr.io/<versionHash>/…`（带 CORS）拉取官方**全部瓦片库**（`tileset.tsj` + `garden / ant_hell / arena / desert / factory / jungle / ocean / pyramid / sewers / hel / shipwreck / worm`，共 13 个 tsj、1000+ 张瓦片）与**全部官方地图**（29 张，含 `br/*` 多瓦片库地图）。
+3. 界面就绪后会在后台挑几张官方地图分析生成区预设 / 物种 / 属性；物种候选同时来自官方 `static/i18n/en_US/mobs.txt`。
+4. **不能保存到素材库**：顶栏显示「在线素材库 · 只读」徽章，「保存」变成「下载 tmj」，`Ctrl+S` / 导出都只会把 tmj **下载到本地**；本地服务的 `/api/editor/save` 也会直接拒绝写入在线素材库。要直接覆盖磁盘文件，请改用本地 assets 文件夹 + 本地服务模式。
+
+> 官方新版地图是**多瓦片库**的（一张图引用多个 tsj，图层里还混有大量单张装饰贴图）。编辑器会加载全部 tsj、按名字合并同名材质、按地图的 `tilesets`（`firstgid + source`）精确解析 gid；装饰贴图（单张、无 wangset / 无 `covers_everything` / 无碰撞 / 不在主瓦片库）不进材质面板但仍会原样渲染与保留。编辑导出时优先用地图里已有的瓦片库，画了地图里没有的材质会自动往 `tilesets` 追加对应 tsj。
+>
+> 版本号来源：`official.json` 由 GitHub Actions 定时（每 30 分钟）运行 `scripts/update-official.mjs` 抓取 florr.io 首页的 `versionHash` 并探测官方地图 / 瓦片库名单后自动提交（见 `.github/workflows/update-official.yml`）。
+
+### 方式 B：在线站点 + 本地 assets 文件夹（静态托管）
 
 打开 **https://vp-xudon.github.io/florr-map-editor/** （GitHub Pages 静态托管，纯前端、零后端）。
 
-1. 点「选择本地 assets 文件夹…」，选中你电脑上的 `assets` 文件夹（格式见下）。
+1. 也可以不选素材直接用上面的「在线素材库」；或点「选择本地 assets 文件夹…」，选中你电脑上的 `assets` 文件夹（格式见下）。
 2. 浏览器会在本地读取瓦片库 / 地图 / 图片，**不会上传任何文件**；接着就能打开已有地图或新建地图、编辑、切换实际效果 / 黑白碰撞。
 3. 「保存 tmj / 导出 tmj」会把结果**下载**成 `.tmj` 文件，自己替换回地图目录即可。
-   （静态模式无法直接改写磁盘上的原文件；需要直接保存进 assets 文件夹，用方式 B。）
+   （静态模式无法直接改写磁盘上的原文件；需要直接保存进 assets 文件夹，用方式 C。）
 
-### 方式 B：本地运行（可浏览文件夹 + 直接保存回磁盘）
+### 方式 C：本地运行（可浏览文件夹 + 直接保存回磁盘）
 
 ```bash
 # 在仓库根目录执行（零依赖，只用 Node 内置模块）
@@ -38,7 +51,7 @@ node server.js --port 8091 --host 127.0.0.1 --assets <assets 文件夹>
 
 编辑器是**通用、独立的**，不绑定任何具体项目或默认路径——它只要求你给一个符合格式的 `assets` 文件夹：
 
-- 里面能找到**瓦片库** `*.tsj`（优先 `tileset.tsj`，例如 `static/tiles/tileset.tsj`），
+- 里面能找到**瓦片库** `*.tsj`（优先 `tileset.tsj`，例如 `static/tiles/tileset.tsj`；新版官方地图会同时用到多个 tsj，编辑器会把 assets 里找到的 tsj 全部加载并合并材质），
   `tile.image` 按 tsj 所在目录解析（瓦片 SVG / PNG 与 tsj 放在一起）；
 - 通常还有**地图** `*.tmj`（例如 `static/maps/*.tmj`）；
 - 如果里面有 `registry.js`（`window.REGISTRY = { mobs: [...] }`），会顺便提取生物名单。
@@ -54,6 +67,8 @@ node server.js --port 8091 --host 127.0.0.1 --assets <assets 文件夹>
 ---
 
 ## 核心编辑模型：双表（整格表 + ¼ 格表）· 整格模式 / 偏移格模式
+
+> **多瓦片库**：编辑器会加载素材里全部 `*.tsj`（官方在线素材库有 13 个），材质按名字跨 tsj 合并；地图的 `tilesets`（`firstgid + source`）决定每个 gid 属于哪个 tsj。官方新版地图的图层只由主材质格 + 大量单张装饰贴图组成：主材质进双表可正常编辑，其余材质 / 装饰贴图进 `extraTiles` 原样保留并渲染；新画了地图里没有的材质时，导出会自动往 `tilesets` 追加对应 tsj（`firstgid` 接在最后）。未修改的格子写回原 gid，所以官方地图打开不改直接导出逐 gid 一致。
 
 每个材质图层维护两张表：
 
@@ -164,13 +179,16 @@ node server.js --port 8091 --host 127.0.0.1 --assets <assets 文件夹>
 florr-map-editor/
 ├── index.html         页面骨架（顶栏 / 三栏 / 启动页 / 帮助 / 询问弹窗 / 文件夹浏览器 / 智能生成区弹窗）
 ├── css/editor.css     全部样式
-├── js/db.js           瓦片数据库：assets 扫描（本地服务或浏览器文件夹选择器）→ 材质 / 图案表 / 翻转 / 碰撞多边形
-├── js/doc.js          文档模型：tmj 导入导出（gzip+base64）、双表（grid + pat）、autoPattern 自动侵蚀、偏移格、switchMode 互转、油漆桶、撤销快照
+├── js/db.js           瓦片数据库：assets / 在线素材库扫描 → 多 tsj + 材质合并 + 图案表 / 翻转 / 碰撞多边形
+├── js/doc.js          文档模型：tmj 导入导出（gzip+base64）、多瓦片库 gid 解析、双表（grid + pat）、autoPattern 自动侵蚀、偏移格、switchMode 互转、油漆桶、撤销快照
 ├── js/collision.js    黑白碰撞视图：48×48 掩码、密道着色、solidAt、quadStandable（智能生成区用）
 ├── js/render.js       画布渲染：双模式、低倍率合成画布（防黑缝）、对象叠加、网格 / 光标 / 多边形预览 / 手柄
-├── js/ui.js           DOM 面板：图层 / 材质 / 变体 / 检查器（预设、物种 chip、datalist）/ 启动页 / 状态栏 / 弹窗
-├── js/app.js          控制器：assets 载入、元信息提取、工具、指针与键盘、历史、多边形 / 智能生成区、保存 / 导出
-├── server.js          可选的本地服务（零依赖 Node）：托管页面 + 浏览 / 读取 assets 文件夹 + 直接保存 tmj
+├── js/ui.js           DOM 面板：图层 / 材质 / 变体 / 检查器（预设、物种 chip、datalist）/ 启动页 / 状态栏 / 弹窗 / 在线只读徽章
+├── js/app.js          控制器：assets / 在线素材库载入、元信息提取、工具、指针与键盘、历史、多边形 / 智能生成区、保存 / 导出
+├── server.js          可选的本地服务（零依赖 Node）：托管页面 + 浏览 / 读取 assets 文件夹 + 直接保存 tmj + 官方 CDN 代理
+├── official.json      官方 CDN 当前版本号 + 地图 / 瓦片库名单（scripts/update-official.mjs 生成，GitHub Actions 定时刷新）
+├── scripts/update-official.mjs  抓取 florr.io 版本号并探测官方地图 / 瓦片库
+├── .github/workflows/update-official.yml  每 30 分钟刷新 official.json
 └── test/              开发回归脚本（Edge headless + CDP，见下）
 ```
 
@@ -180,10 +198,12 @@ florr-map-editor/
 |---|---|
 | `GET /api/editor/info` | 服务端工作目录与可选预填 assets 路径（不含任何默认项目路径） |
 | `GET /api/editor/fs?dir=` | 文件夹浏览：列出子目录并标记哪些像 assets 文件夹 |
-| `GET /api/editor/assets?dir=` | 扫描并校验 assets 文件夹：瓦片库列表 + 默认 tsj 内容 + 地图列表 + registry 生物名单 |
+| `GET /api/editor/assets?dir=` | 扫描并校验 assets 文件夹：瓦片库列表（含全部 tsj 内容）+ 默认 tsj 内容 + 地图列表 + registry 生物名单 |
 | `GET /api/editor/asset?dir=&file=` | 读取 assets 里的瓦片图片（限制在 assets 目录内） |
 | `GET /api/editor/file?dir=&path=` | 读取地图 / 文本（`path` 相对 assets，或绝对路径） |
-| `POST /api/editor/save` | 写入 `.tmj`（`path` 相对 assets 或绝对路径；先备份旧文件为 `.bak`） |
+| `POST /api/editor/save` | 写入 `.tmj`（`path` 相对 assets 或绝对路径；先备份旧文件为 `.bak`；**在线素材库 / 只读请求返回 403**） |
+| `GET /api/editor/official` | 实时抓取 florr.io 版本号并探测官方地图 / 瓦片库名单（缓存 5 分钟；失败回退 `official.json`） |
+| `GET /api/editor/official-raw?hash=&path=` | 代理 `static.florr.io/<hash>/…`（本地模式下浏览器直连失败时的兜底） |
 
 ## 开发与回归测试
 
@@ -192,6 +212,8 @@ florr-map-editor/
   ```bash
   ME_ASSETS=/path/to/assets node test/test11.js   # assets 扫描 / 预设提取 / 多边形与智能生成区
   node test/static-test.js                        # 静态托管模式（本地纯静态服务器 + 文件夹选择器）
+  node test/online-test.js                        # 在线素材库（本地服务模式）：官方多瓦片库地图往返 / 编辑 / 只读导出
+  node test/online-static-test.js                 # 静态托管模式下的在线素材库（official.json + 直连 static.florr.io）
   ME_URL=https://vp-xudon.github.io/florr-map-editor/ node test/static-test.js   # 直接验收已部署的在线站点
   ```
 - 部署：仓库根目录即站点根，GitHub Pages 直接发布 `main` 分支根目录即可（无需构建）。

@@ -111,6 +111,8 @@
       if (files && files.length) app.loadAssetsFromFiles(files);
       e.target.value = '';
     });
+    // 在线素材库（florr 官方 CDN，只读）
+    const bo = $('btnLoadOnline'); if (bo) bo.addEventListener('click', () => app.loadOnline());
 
     // assets 文件夹浏览（本地服务模式）
     $('btnBrowseAssets').addEventListener('click', () => UI.openBrowse(els.dbPath.value.trim()));
@@ -208,30 +210,40 @@
 
   // ---------------- 启动页 ----------------
   let browseState = { path: '', parent: null };
+  // 保存按钮文案：在线素材库只读（下载 tmj） / 静态托管（下载 tmj） / 本地服务（写回磁盘）
+  UI.applySaveButton = function () {
+    const sb = $('btnSave'); if (!sb) return;
+    if (app && app.db && app.db.online) { sb.textContent = '下载 tmj'; sb.title = '在线素材库为只读：保存 = 下载 tmj 到本地 (Ctrl+S)'; }
+    else if (app && app.staticMode) { sb.textContent = '保存 tmj'; sb.title = '保存（静态模式：下载 tmj）'; }
+    else { sb.textContent = '保存'; sb.title = '保存到 tmj 文件 (Ctrl+S)'; }
+  };
+  UI.setOnlineMode = function (on) {
+    const badge = $('onlineBadge'); if (badge) badge.classList.toggle('hidden', !on);
+    UI.applySaveButton();
+  };
   // 静态托管模式（无本地服务）：第 1 步改成「选择本地 assets 文件夹」
   UI.setStaticMode = function (on) {
     const srv = $('dbRowServer'), st = $('dbRowStatic'), hint = $('staticHint');
     if (srv) srv.classList.toggle('hidden', !!on);
     if (st) st.classList.toggle('hidden', !on);
     if (hint) hint.classList.toggle('hidden', !on);
-    if (on) {
-      const sb = $('btnSave'); if (sb) { sb.title = '保存（静态模式：下载 tmj）'; sb.textContent = '保存 tmj'; }
-    }
+    UI.applySaveButton();
   };
   UI.fillStartInfo = function (info) {
     if (!info) return;
     els.dbPath.value = info.assets || '';
     els.dbCands.innerHTML = '';
     els.mapsDirHint.textContent = '';
-    UI.renderMapList([], '先在上面选择 assets 文件夹（数据库父文件夹）');
+    UI.renderMapList([], '先在上面选择 assets 文件夹（数据库父文件夹），或直接使用在线素材库');
   };
   UI.renderMapList = function (maps, emptyMsg) {
     els.mapList.innerHTML = '';
     if (!maps || !maps.length) { els.mapList.appendChild(h('div', { class: 'empty-tip' }, emptyMsg || '该 assets 文件夹里没有 .tmj 地图')); return; }
     for (const m of maps) {
-      els.mapList.appendChild(h('button', { class: 'map-item', 'data-path': m.rel || m.path, 'data-name': m.name, title: m.rel || m.path },
+      const sizeTxt = m.online ? '在线' : (((m.size || 0) / 1024).toFixed(0) + ' KB');
+      els.mapList.appendChild(h('button', { class: 'map-item' + (m.online ? ' online' : ''), 'data-path': m.rel || m.path, 'data-name': m.name, title: (m.rel || m.path) + (m.online ? ' · 在线素材库（只读，编辑后下载 tmj）' : '') },
         h('span', { class: 'mi-name' }, m.name),
-        h('span', { class: 'mi-size' }, ((m.size || 0) / 1024).toFixed(0) + ' KB'),
+        h('span', { class: 'mi-size' }, sizeTxt),
         h('span', { class: 'mi-go' }, '打开 →')));
     }
   };
@@ -239,19 +251,35 @@
     els.dbStatus.textContent = text || '';
     els.dbStatus.className = 'db-status' + (cls ? ' ' + cls : '');
   };
-  UI.onDbLoaded = function (db, meta) {
+  UI.dbSummary = function (db, meta) {
     const st = db.stats;
     const m = meta || {};
-    UI.setDbStatus('✓ assets 就绪：' + db.dir + ' · ' + st.tiles + ' 张瓦片 / ' + st.materials + ' 种材质（地面 ' + db.materialList.filter((x) => x.role === 'ground').length + ' · 墙体 ' + db.materialList.filter((x) => x.role === 'wall').length + ' · 叠层 ' + db.materialList.filter((x) => x.role === 'overlay').length + '）'
-      + ' · 地图 ' + (db.maps ? db.maps.length : 0) + ' 张（已分析 ' + (m.maps || 0) + '）· 物种候选 ' + ((m.speciesList || []).length) + ' · 生成区预设 ' + ((m.spawnPresets || []).length) + (st.missingImages ? ' · ' + st.missingImages + ' 张图片缺失' : ''), 'ok');
-    els.dbPath.value = db.dir;
+    const vis = db.materialList.filter((x) => !x.hidden);
+    const analyzing = db.online && m.maps === 0 && (db.metaMaps && db.metaMaps.length);
+    const head = db.online ? ('✓ 在线素材库就绪：florr 官方 CDN（只读）' + (db.official && db.official.hash ? ' · 版本 ' + db.official.hash.slice(0, 8) : ''))
+      : ('✓ assets 就绪：' + db.dir);
+    return head + ' · ' + st.tiles + ' 张瓦片' + (st.tilesets > 1 ? ' / ' + st.tilesets + ' 个瓦片库' : '') + ' / ' + st.materials + ' 种材质（地面 ' + vis.filter((x) => x.role === 'ground').length + ' · 墙体 ' + vis.filter((x) => x.role === 'wall').length + ' · 叠层 ' + vis.filter((x) => x.role === 'overlay').length + '）'
+      + ' · 地图 ' + (db.maps ? db.maps.length : 0) + ' 张（已分析 ' + (m.maps || 0) + '）· 物种候选 ' + ((m.speciesList || []).length) + ' · 生成区预设 ' + ((m.spawnPresets || []).length)
+      + (st.decor ? ' · 装饰瓦片 ' + st.decor : '') + (st.missingImages ? ' · ' + st.missingImages + ' 张图片缺失' : '')
+      + (analyzing ? ' · 正在后台分析官方地图…' : '')
+      + (db.online ? ' · 不能写回素材库，保存 = 下载 tmj' : '');
+  };
+  UI.onMetaUpdated = function (db, meta) {
+    if (!app.db || app.db !== db) return;
+    UI.setDbStatus(UI.dbSummary(db, meta), 'ok');
+  };
+  UI.onDbLoaded = function (db, meta) {
+    const m = meta || {};
+    UI.setOnlineMode(!!db.online);
+    UI.setDbStatus(UI.dbSummary(db, m), 'ok');
+    if (!db.online) els.dbPath.value = db.dir;
     els.stepMap.classList.remove('locked');
-    els.mapsDirHint.textContent = (db.mapsDirDefault || '') + ' · ' + (db.maps ? db.maps.length : 0) + ' 张';
+    els.mapsDirHint.textContent = (db.mapsDirDefault || '') + ' · ' + (db.maps ? db.maps.length : 0) + ' 张' + (db.online ? ' · 在线只读' : '');
     UI.renderMapList(db.maps || []);
     // 新图材质下拉
-    const fullMats = db.materialList.filter((x) => DOC().isGroundMat(x))
+    const fullMats = db.materialList.filter((x) => !x.hidden && DOC().isGroundMat(x))
       .sort((a, b) => (b.variants.length > 1 ? 1 : 0) - (a.variants.length > 1 ? 1 : 0));
-    const quadMats = db.materialList.filter((x) => x.kind === 'quad');
+    const quadMats = db.materialList.filter((x) => !x.hidden && x.kind === 'quad');
     const opts = (list) => list.map((x) => h('option', { value: x.key }, x.label + '  (' + x.key + ')' + (x.kind === 'partial' ? ' · 边缘型' : '')));
     els.newFloor.innerHTML = '';
     for (const o of opts(fullMats)) els.newFloor.appendChild(o);
@@ -293,7 +321,7 @@
     const db = app.db, meta = app.meta || {};
     els.smartMat.innerHTML = '';
     els.smartMat.appendChild(h('option', { value: '' }, '任意可站立地面（有可见材质即可）'));
-    for (const m of db.materialList.filter((x) => DOC().isGroundMat(x))) {
+    for (const m of db.materialList.filter((x) => !x.hidden && DOC().isGroundMat(x))) {
       els.smartMat.appendChild(h('option', { value: m.key }, m.label + '  (' + m.key + ')'));
     }
     const al = app.getActiveTileLayer ? app.getActiveTileLayer() : null;
@@ -412,9 +440,9 @@
     const activeMat = activeLayer ? activeLayer.mat : null;
     els.matPalette.innerHTML = '';
     const groups = [
-      ['地面材质 · 整格铺（涂抹 = 从墙体中抠出地面）', db.materialList.filter((m) => DOC().matRole(m) === 'ground')],
-      ['墙体材质 · 自动边缘侵蚀（整格绘制，替换同格其它墙体）', db.materialList.filter((m) => DOC().matRole(m) === 'wall')],
-      ['叠层材质 · 叠加在表面（桥 / 装饰无描边；树叶 / 藤蔓等自动侵蚀）', db.materialList.filter((m) => DOC().matRole(m) === 'overlay')],
+      ['地面材质 · 整格铺（涂抹 = 从墙体中抠出地面）', db.materialList.filter((m) => !m.hidden && DOC().matRole(m) === 'ground')],
+      ['墙体材质 · 自动边缘侵蚀（整格绘制，替换同格其它墙体）', db.materialList.filter((m) => !m.hidden && DOC().matRole(m) === 'wall')],
+      ['叠层材质 · 叠加在表面（桥 / 装饰无描边；树叶 / 藤蔓等自动侵蚀）', db.materialList.filter((m) => !m.hidden && DOC().matRole(m) === 'overlay')],
     ];
     for (const [title, list] of groups) {
       if (!list.length) continue;
@@ -709,7 +737,7 @@
 
     // 几何：坐标 / 尺寸 / 旋转
     if (isImg) {
-      const tt = db.tileFromGid(obj.gid, doc.firstgid);
+      const tt = db.tileFromGid(obj.gid, doc);
       sec.appendChild(h('div', { class: 'info-line' }, '图块：', h('b', null, tt ? tt.tile.name : '未知 gid ' + obj.gid), tt ? ' · ' + tt.tile.material : ''));
     }
     const geo = h('div', { class: 'field-row' });
@@ -748,7 +776,7 @@
     row.appendChild(field('图层名', strInput(layer.name || '', (v) => { layer.name = v; })));
     if (layer.kind === 'tile') {
       const mat = layer.mat ? db.materials.get(layer.mat) : null;
-      const options = [{ value: '', label: '（空 / 未指定）' }].concat(db.materialList.map((m) => ({ value: m.key, label: m.label + '  (' + m.key + ')' })));
+      const options = [{ value: '', label: '（空 / 未指定）' }].concat(db.materialList.filter((m) => !m.hidden || m.key === layer.mat).map((m) => ({ value: m.key, label: m.label + '  (' + m.key + ')' })));
       row.appendChild(field('材质', selectInput(layer.mat || '', options, (v) => { layer.mat = v || null; }, true)));
       sec.appendChild(row);
       if (mat) {
@@ -789,6 +817,17 @@
       if (!doc.tilesetsRaw || !doc.tilesetsRaw.length) doc.tilesetsRaw = [{ firstgid: doc.firstgid || 1, source: doc.tilesetSource }];
       else doc.tilesetsRaw[0].source = doc.tilesetSource;
     })));
+    const tsList = doc.tilesetsRaw || [];
+    if (tsList.length > 1) {
+      const info = h('div', { class: 'info-line multi-ts' });
+      info.appendChild(document.createTextNode('该地图引用 ' + tsList.length + ' 个瓦片库：'));
+      for (const e of tsList) {
+        const rel = app.db.tilesetRelFor ? app.db.tilesetRelFor(doc, e.source) : '';
+        const ok = app.db.tilesets && app.db.tilesets.has(rel);
+        info.appendChild(h('span', { class: 'ts-chip' + (ok ? '' : ' missing'), title: e.source + ' → ' + rel + (ok ? '' : '（当前素材库没有）') }, (e.firstgid || 1) + ' · ' + String(e.source || '').split('/').pop() + (ok ? '' : ' ✗')));
+      }
+      sec.appendChild(info);
+    }
     sec.appendChild(h('div', { class: 'info-line' }, '文件：', h('b', null, doc.path || '（尚未保存）'), ' · 瓦片尺寸 ' + doc.tilewidth + 'px'));
     const om = (doc.editMode || 'tile') === 'offset';
     sec.appendChild(h('div', { class: 'info-line' }, '编辑模式：', h('b', null, om ? '偏移格模式' : '整格模式'),

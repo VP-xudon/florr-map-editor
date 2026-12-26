@@ -81,10 +81,39 @@
   function drawCellIntoComp(c, doc, db, mode, tx, ty, comp) {
     const x = tx * comp.cellPx, y = ty * comp.cellPy, s = comp.cellPx, sy = comp.cellPy;
     if (mode === 'collision') {
+      const s = comp.cellPx, sy = comp.cellPy;
+      const x = tx * s, y = ty * sy;
+      const m = ME.COL.tileUnion(doc, db, tx, ty);
+      if (!m) {
+        // 无碰撞：可能是密道（灰色）或纯可通行（白）
+        c.fillStyle = '#ffffff';
+        c.fillRect(x, y, s + 1, sy + 1);
+        const cv = ME.COL.cellCanvas(doc, db, tx, ty);
+        if (cv) { c.imageSmoothingEnabled = true; c.drawImage(cv, x, y, s + 1, sy + 1); }
+        return;
+      }
+      // 把 48×48 碰撞掩码按盒式平均降采样到合成格尺寸（灰度覆盖率）：
+      // 低倍率下再缩放时不会因为双线性只采到个别 1/48 采样点而出现满屏黑白噪点
+      const SUB = ME.COL.SUB;
+      const img = c.createImageData(s, sy);
+      const d = img.data;
+      for (let py = 0; py < sy; py++) {
+        const y0 = Math.floor(py * SUB / sy), y1 = Math.max(y0 + 1, Math.floor((py + 1) * SUB / sy));
+        for (let px = 0; px < s; px++) {
+          const x0 = Math.floor(px * SUB / s), x1 = Math.max(x0 + 1, Math.floor((px + 1) * SUB / s));
+          let n = 0, tot = 0;
+          for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) { tot++; if (m[yy * SUB + xx]) n++; }
+          const t = tot ? n / tot : 0; // 0=可通行(白) 1=碰撞(黑)
+          const v = Math.round(255 + (17 - 255) * t);
+          const i = (py * s + px) * 4;
+          d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255;
+        }
+      }
+      c.putImageData(img, x, y);
+      // 相邻格多盖 1px 白边：缩放时不会有黑缝
       c.fillStyle = '#ffffff';
-      c.fillRect(x, y, s + 1, sy + 1);
-      const cv = ME.COL.cellCanvas(doc, db, tx, ty);
-      if (cv) { c.imageSmoothingEnabled = true; c.drawImage(cv, x, y, s + 1, sy + 1); }
+      c.fillRect(x + s, y, 1, sy + 1);
+      c.fillRect(x, y + sy, s + 1, 1);
       return;
     }
     for (let li = 0; li < doc.stack.length; li++) {
@@ -221,7 +250,7 @@
     const showLabel = app.state.showLabels && (doc.tilewidth * zoom >= 10 || selected || hover);
     // 图块对象（img 对象层的 gid 对象）：直接按瓦片贴图画
     if (obj.gid) {
-      const t = db.tileFromGid(obj.gid, doc.firstgid);
+      const t = db.tileFromGid(obj.gid, doc);
       const sx = (obj.x - view.x) * zoom, sy = (obj.y - view.y) * zoom;
       const w = (obj.width || 0) * zoom, h = (obj.height || 0) * zoom;
       if (t && w > 0.5 && h > 0.5) {
@@ -229,13 +258,14 @@
         const rot = (obj.rotation || 0) * Math.PI / 180;
         if (rot) { c.translate(sx + w / 2, sy + h / 2); c.rotate(rot); c.translate(-sx - w / 2, -sy - h / 2); }
         if (app.state.mode === 'collision') {
-          if (app.state.showObjects) {
-            c.strokeStyle = selected ? '#ffffff' : 'rgba(90,159,219,0.9)'; c.lineWidth = selected ? 2 : 1.4; c.setLineDash([5, 4]);
+          // 装饰图块（gid 对象）不参与碰撞：未选中时不画，避免官方新地图上千个装饰对象把碰撞视图刷满虚线框
+          if (selected) {
+            c.strokeStyle = '#ffffff'; c.lineWidth = 2; c.setLineDash([5, 4]);
             c.strokeRect(sx, sy, w, h); c.setLineDash([]);
           }
         } else {
           if (app.state.showObjects && (selected || hover)) { c.strokeStyle = selected ? '#ffffff' : '#ffd24a'; c.lineWidth = 2; c.strokeRect(sx, sy, w, h); }
-          drawTile(c, db, t.tile.id, t.flags, sx, sy, Math.max(w, h));
+          drawTile(c, db, t.tile.uid, t.flags, sx, sy, Math.max(w, h));
         }
         c.restore();
       }

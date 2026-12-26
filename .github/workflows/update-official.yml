@@ -1,0 +1,37 @@
+name: Update official florr.io manifest
+
+# 定时抓取 florr.io 首页的 versionHash 与官方地图 / 瓦片库名单，更新 official.json。
+# 在线素材库（静态托管模式）靠这个同源文件拿到官方版本号，再直连 static.florr.io（带 CORS）。
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/update-official.mjs'
+      - '.github/workflows/update-official.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Fetch official manifest
+        run: node scripts/update-official.mjs
+      - name: Commit official.json if changed
+        run: |
+          if git diff --quiet -- official.json; then
+            echo "official.json 无变化"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add official.json
+          git commit -m "chore: update official florr.io manifest"
+          git push

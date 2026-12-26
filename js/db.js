@@ -1,6 +1,6 @@
 // db.js — 瓦片数据库（tileset database folder）解析
 //
-// 「数据库文件夹」= 一个包含 tileset.tsj 与瓦片图片（SVG）的目录，例如 assets/static/tiles。
+// 「数据库文件夹」= 一个包含瓦片库（*.tsj）与瓦片图片（SVG）的目录，例如 assets/static/tiles。
 // 编辑器完全由它驱动，不写死任何材质清单：
 //   · 每张瓦片按文件名解析材质与变体：<材质>[_<形状>][_<变体>].svg（如 castle_tri_0、organic_wall_l_0）
 //   · 每个瓦片的「四象限覆盖」优先取 corner wangset 的 wangid；没有 wangset 的瓦片把 SVG 画到
@@ -10,6 +10,15 @@
 //       - 四分之一格材质：拥有全部 13 种非对角图案（墙体类：城堡/泥土/水/小屋…）
 //       - 部分材质：只有一部分图案（树叶/海草/藤蔓/沙地边缘…），缺的图案按「最接近」回退
 //   · 碰撞多边形直接取 tileset 每个 tile 的 objectgroup（与 js/map.js 的 loadGardenData 同口径）。
+//
+// 多瓦片库：官方新版地图一张图会引用多个 tsj（garden.tsj / ant_hell.tsj / desert.tsj …），
+// 所以这里加载 assets 里（或在线素材库里）全部 *.tsj：
+//   · 每张瓦片有全局 uid（db.tilesById 以 uid 索引，渲染 / 碰撞 / 翻转缓存都用它）；
+//   · 材质按名字跨 tsj 合并（同名材质在任意 tsj 里的瓦片都并进来）；
+//   · 地图里的 gid → 用 doc.tilesetsRaw（firstgid + source）定位到具体 tsj 的本地 tile id；
+//   · 导出时按 doc 里已有的 tsj 优先解析，缺的 tsj 由 db.ensureTilesetEntry 追加。
+// 在线素材库：直接从 florr 官方 CDN（static.florr.io/<versionHash>/…，带 CORS）拉取，
+//   只读（db.online = true），保存只能导出到本地。
 'use strict';
 (function () {
   const ME = (window.ME = window.ME || {});
@@ -30,6 +39,7 @@
     seaweed: '海草', vine: '藤蔓', bridge: '桥', anthole: '蚁穴', fire_anthole: '火蚁穴',
     termite_mound: '白蚁丘', sewer_entrance: '下水道入口', sewer_entrance2: '下水道入口2',
     factory_entrance: '工厂入口', factory_exit: '工厂出口', cellar_door: '地窖门', pyramid: '金字塔',
+    root: '树根', tumbleweed: '风滚草',
   };
   const LABEL_KEYS = Object.keys(MATERIAL_LABELS).sort((a, b) => b.length - a.length);
   function materialLabel(key) {
@@ -104,9 +114,11 @@
     });
   }
 
-  function loadImage(url) {
+  function loadImage(url, cors) {
     return new Promise((resolve) => {
+      if (!url) { resolve(null); return; }
       const img = new Image();
+      if (cors) img.crossOrigin = 'anonymous';
       img.onload = () => resolve(img);
       img.onerror = () => resolve(null);
       img.src = url;
@@ -121,7 +133,8 @@
     const c = cv.getContext('2d', { willReadFrequently: true });
     c.clearRect(0, 0, N, N);
     try { c.drawImage(img, 0, 0, N, N); } catch (e) { /* ignore */ }
-    const data = c.getImageData(0, 0, N, N).data;
+    let data;
+    try { data = c.getImageData(0, 0, N, N).data; } catch (e) { return { cov: [0, 0, 0, 0], color: '#555' }; }
     const cov = [0, 0, 0, 0]; // TL TR BL BR
     let r = 0, g = 0, b = 0, n = 0;
     for (let y = 0; y < N; y++) {
@@ -149,6 +162,15 @@
     }
     return out.join('/');
   }
+  function dirOf(rel) {
+    const s = String(rel || '').replace(/\\/g, '/');
+    const i = s.lastIndexOf('/');
+    return i < 0 ? '' : s.slice(0, i);
+  }
+  function baseName(rel) {
+    const s = String(rel || '').replace(/\\/g, '/');
+    return s.slice(s.lastIndexOf('/') + 1);
+  }
   function extractRegistryFromText(code) {
     try {
       const fn = new Function('window', String(code) + '\n;return (typeof window !== "undefined" && window.REGISTRY) || null;');
@@ -165,6 +187,201 @@
       return out;
     } catch (e) { return []; }
   }
+  // 官方 i18n 生物名（Mobs/<slug>/Name=...）→ 与 registryMobs 相同格式
+  function parseI18nMobs(text) {
+    const out = [], seen = new Set();
+    for (const line of String(text || '').split(/\r?\n/)) {
+      const m = /^Mobs\/([A-Za-z0-9_]+)\/Name\s*=\s*(.+)$/.exec(line.trim());
+      if (!m) continue;
+      const slug = m[1].toLowerCase();
+      if (seen.has(slug)) continue;
+      seen.add(slug);
+      out.push({ slug, name: m[2].trim() });
+    }
+    return out;
+  }
+
+  // ---------------- 在线素材库（florr 官方 CDN） ----------------
+  // 官方站点 florr.io 首页里带 versionHash，静态资源在 https://static.florr.io/<hash>/…（CORS: *）。
+  // 版本号来源优先级：本地服务 /api/editor/official → 同源 official.json（仓库定时更新）→ CORS 代理抓 florr.io 首页。
+  const CANDIDATE_MAPS = [
+    'a', 'ant_hell', 'ant_hole1', 'ant_hole2', 'ant_hole3', 'ant_hole4', 'ant_hole5', 'b',
+    'battle_royale', 'crystal_room', 'desert', 'factory', 'garden', 'hel', 'jungle', 'ocean',
+    'pvp1', 'pvp2', 'pvp3', 'sewers', 'training_grounds', 'worm',
+    'br/main', 'br/ant_hell', 'br/factory', 'br/hel', 'br/ocean', 'br/sewers', 'br/victory',
+  ];
+  const CANDIDATE_TSJS = [
+    'static/tiles/tileset.tsj', 'static/tiles/garden.tsj', 'static/tiles/ant_hell.tsj', 'static/tiles/arena.tsj',
+    'static/tiles/desert.tsj', 'static/tiles/factory.tsj', 'static/tiles/jungle.tsj', 'static/tiles/ocean.tsj',
+    'static/tiles/pyramid.tsj', 'static/tiles/sewers.tsj', 'static/tiles/hel.tsj', 'static/tiles/shipwreck.tsj',
+    'static/tiles/worm.tsj',
+  ];
+  const ONLINE_DIR = '在线素材库（florr 官方 CDN）';
+  const ONLINE_META_MAPS = ['garden', 'br/main', 'training_grounds', 'pvp1', 'a', 'b', 'desert'];
+
+  function parseOfficialHash(html) {
+    const s = String(html || '');
+    const m = /versionHash\s*=\s*["']([0-9a-f]{40})["']/.exec(s) || /baseHref\s*=\s*["']\/\/static\.florr\.io\/([0-9a-f]{40})\//.exec(s);
+    return m ? m[1] : null;
+  }
+  function makeSem(limit) {
+    let active = 0;
+    const q = [];
+    const next = () => {
+      if (active >= limit || !q.length) return;
+      active++;
+      const job = q.shift();
+      Promise.resolve().then(job.fn).then(job.resolve, job.reject).finally(() => { active--; next(); });
+    };
+    return (fn) => new Promise((resolve, reject) => { q.push({ fn, resolve, reject }); next(); });
+  }
+  async function mapPool(items, limit, fn) {
+    const out = new Array(items.length);
+    let idx = 0;
+    const workers = [];
+    for (let k = 0; k < Math.min(limit, items.length); k++) {
+      workers.push((async () => {
+        for (;;) {
+          const i = idx++;
+          if (i >= items.length) return;
+          try { out[i] = await fn(items[i], i); } catch (e) { out[i] = null; }
+        }
+      })());
+    }
+    await Promise.all(workers);
+    return out;
+  }
+
+  async function loadDatabaseOnline(opts, onProgress) {
+    opts = opts || {};
+    const prog = (done, total, text) => { if (onProgress) onProgress(done, total, text); };
+    const serverMode = !!opts.server;
+    let off = opts.official && opts.official.hash ? opts.official : null;
+    const tryJson = async (url) => {
+      try {
+        const r = await fetch(url, { cache: 'no-store' });
+        if (!r.ok) return null;
+        const j = await r.json();
+        return j && j.hash ? j : null;
+      } catch (e) { return null; }
+    };
+    if (!off) {
+      prog(-1, 0, '正在获取 florr 官方版本号…');
+      if (serverMode) off = await tryJson('/api/editor/official');
+      if (!off) off = await tryJson('./official.json?t=' + Date.now());
+      if (!off) {
+        // 浏览器直连 florr.io 首页没有 CORS，退回公开 CORS 代理（可能被 Cloudflare 质询，仅作兜底）
+        const proxies = [
+          'https://api.allorigins.win/raw?url=' + encodeURIComponent('https://florr.io/'),
+          'https://corsproxy.io/?url=' + encodeURIComponent('https://florr.io/'),
+          'https://r.jina.ai/https://florr.io/',
+        ];
+        for (const u of proxies) {
+          try {
+            const r = await fetch(u, { cache: 'no-store' });
+            if (!r.ok) continue;
+            const h = parseOfficialHash(await r.text());
+            if (h) { off = { hash: h, maps: CANDIDATE_MAPS.slice(), tsjs: CANDIDATE_TSJS.slice() }; break; }
+          } catch (e) { /* try next */ }
+        }
+      }
+      if (!off) throw new Error('无法获取 florr 官方版本号（official.json 缺失或网络不可用）');
+    }
+    const hash = String(off.hash);
+    if (!/^[0-9a-f]{40}$/.test(hash)) throw new Error('官方版本号格式不正确');
+    const base = 'https://static.florr.io/' + hash + '/';
+    const proxyUrl = serverMode ? (rel) => '/api/editor/official-raw?hash=' + encodeURIComponent(hash) + '&path=' + encodeURIComponent(rel) : null;
+
+    const textCache = new Map();
+    async function fetchText(rel) {
+      const r0 = String(rel).replace(/\\/g, '/');
+      if (textCache.has(r0)) return textCache.get(r0);
+      let resp = null, lastErr = null;
+      try {
+        resp = await fetch(base + r0, { cache: 'force-cache' });
+        if (!resp.ok) { lastErr = new Error('HTTP ' + resp.status); resp = null; }
+      } catch (e) { lastErr = e; }
+      if (!resp && proxyUrl) {
+        try {
+          resp = await fetch(proxyUrl(r0));
+          if (!resp.ok) { lastErr = new Error('HTTP ' + resp.status); resp = null; }
+        } catch (e) { lastErr = e; }
+      }
+      if (!resp) throw lastErr || new Error('读取失败：' + r0);
+      const txt = await resp.text();
+      textCache.set(r0, txt);
+      return txt;
+    }
+
+    // 1) 瓦片库列表（官方多瓦片库：tileset.tsj + 各区域 tsj）
+    const tsjRels = (Array.isArray(off.tsjs) && off.tsjs.length ? off.tsjs : CANDIDATE_TSJS).slice();
+    if (!tsjRels.includes('static/tiles/tileset.tsj')) tsjRels.unshift('static/tiles/tileset.tsj');
+    let tsjDone = 0;
+    prog(-1, 0, '正在读取官方瓦片库（0 / ' + tsjRels.length + '）…');
+    const tsjParsed = await mapPool(tsjRels, 6, async (rel) => {
+      try {
+        const txt = await fetchText(rel);
+        const tsj = JSON.parse(txt);
+        if (!tsj || !Array.isArray(tsj.tiles)) return null;
+        return { rel, dir: dirOf(rel), tsj };
+      } catch (e) { return null; }
+      finally {
+        tsjDone++;
+        prog(-1, 0, '正在读取官方瓦片库（' + tsjDone + ' / ' + tsjRels.length + '）…');
+      }
+    });
+    const tilesetsList = tsjParsed.filter(Boolean);
+    if (!tilesetsList.length) throw new Error('官方瓦片库读取失败（static.florr.io 无法访问或版本号过期）');
+    const primary = tilesetsList.find((t) => t.rel === 'static/tiles/tileset.tsj') || tilesetsList[0];
+
+    // 2) 瓦片图片：fetch → blob URL（避免跨域画布污染，失败时走本地服务代理）
+    const sem = makeSem(12);
+    const imgCache = new Map();
+    const loadTileImage = (dir, img) => {
+      const rel = normRel(dir, img);
+      if (imgCache.has(rel)) return imgCache.get(rel);
+      const p = (async () => {
+        let blob = null;
+        try {
+          const resp = await sem(async () => {
+            let r = null;
+            try { r = await fetch(base + rel, { cache: 'force-cache' }); if (!r.ok) r = null; } catch (e) { r = null; }
+            if (!r && proxyUrl) { try { r = await fetch(proxyUrl(rel)); if (!r.ok) r = null; } catch (e) { r = null; } }
+            return r;
+          });
+          if (resp) blob = await resp.blob();
+        } catch (e) { blob = null; }
+        if (!blob || !blob.size) return null;
+        const url = URL.createObjectURL(blob);
+        return await loadImage(url);
+      })();
+      imgCache.set(rel, p);
+      return p;
+    };
+
+    // 3) 生物名单（官方 i18n mobs.txt）
+    let registryMobs = [];
+    try {
+      const mobsTxt = await fetchText('static/i18n/en_US/mobs.txt');
+      registryMobs = parseI18nMobs(mobsTxt);
+    } catch (e) { registryMobs = []; }
+
+    // 4) 地图列表（名称来自 official / 服务端探测）
+    const mapNames = (Array.isArray(off.maps) && off.maps.length ? off.maps : CANDIDATE_MAPS).slice();
+    const maps = mapNames.map((n) => ({ rel: 'static/maps/' + n + '.tmj', name: n, size: 0, mtime: 0, online: true }));
+    const mapRelSet = new Set(maps.map((m) => m.rel));
+    const metaMaps = ONLINE_META_MAPS.map((n) => 'static/maps/' + n + '.tmj').filter((r) => mapRelSet.has(r)).slice(0, 6);
+
+    return buildDatabase({
+      dir: ONLINE_DIR, abs: 'florr://online', staticMode: !serverMode, online: true, readOnly: true,
+      tsj: primary.tsj, tsjRel: primary.rel, tsjDir: primary.dir, tilesetsList,
+      maps, mapsDirDefault: 'static/maps', registryMobs, metaMaps,
+      official: { hash, base, updated: off.updated || '', source: off.source || '' },
+      tileUrl: (dir, img) => base + normRel(dir, img),
+      loadTileImage,
+      readText: async (rel) => fetchText(rel),
+    }, onProgress);
+  }
 
   // 本地服务模式：assets 文件夹路径由本地 node server.js 读取
   async function loadDatabase(dirArg, onProgress) {
@@ -173,8 +390,14 @@
     let meta;
     try { meta = await resp.json(); } catch (e) { throw new Error('assets 接口返回异常'); }
     if (!resp.ok) throw new Error(meta && meta.error ? meta.error : 'assets 文件夹载入失败');
+    let tilesetsList = null;
+    if (Array.isArray(meta.tsjs) && meta.tsjs.length) {
+      tilesetsList = meta.tsjs.filter((t) => t && t.tsj && Array.isArray(t.tsj.tiles)).map((t) => ({ rel: t.rel, dir: dirOf(t.rel), tsj: t.tsj }));
+    }
+    if (!tilesetsList || !tilesetsList.length) tilesetsList = [{ rel: meta.tsjRel || '', dir: meta.tsjDir || '', tsj: meta.tsj }];
     return buildDatabase(Object.assign({}, meta, {
-      staticMode: false,
+      staticMode: false, online: false, readOnly: false,
+      tilesetsList,
       tileUrl: (dir, img) => meta.assetBase + encodeURIComponent(joinRel(dir, img)),
       readText: async (rel) => {
         const r = await fetch('/api/editor/file?dir=' + encodeURIComponent(dirArg) + '&path=' + encodeURIComponent(rel));
@@ -207,10 +430,16 @@
     tsjs.sort((a, b) => a.rel.localeCompare(b.rel));
     tmjs.sort((a, b) => a.rel.localeCompare(b.rel));
     const tsjDef = tsjs.find((t) => t.name.toLowerCase() === 'tileset.tsj') || tsjs[0];
-    const dirOf = (rel) => (rel.lastIndexOf('/') < 0 ? '' : rel.slice(0, rel.lastIndexOf('/')));
     const tsjDir = dirOf(tsjDef.rel);
-    const tsj = JSON.parse(await files.get(tsjDef.rel).text());
-    if (!tsj || !Array.isArray(tsj.tiles)) throw new Error('瓦片库缺少 tiles 数组');
+    const tilesetsList = [];
+    for (const t of tsjs.slice(0, 32)) {
+      try {
+        const tsj = JSON.parse(await files.get(t.rel).text());
+        if (tsj && Array.isArray(tsj.tiles)) tilesetsList.push({ rel: t.rel, dir: dirOf(t.rel), tsj });
+      } catch (e) { /* 跳过损坏的 tsj */ }
+    }
+    if (!tilesetsList.length) throw new Error('瓦片库解析失败（缺少 tiles 数组）');
+    const primary = tilesetsList.find((t) => t.rel === tsjDef.rel) || tilesetsList[0];
     let mapsDirDefault = 'static/maps';
     if (!tmjs.some((m) => m.rel.startsWith('static/maps/'))) {
       if (tmjs.length) mapsDirDefault = dirOf(tmjs[0].rel);
@@ -221,7 +450,8 @@
     const urlCache = new Map();
     const dirLabel = folderName || 'assets';
     return buildDatabase({
-      dir: dirLabel, abs: dirLabel, staticMode: true, tsj, tsjRel: tsjDef.rel, tsjDir,
+      dir: dirLabel, abs: dirLabel, staticMode: true, online: false, readOnly: false,
+      tsj: primary.tsj, tsjRel: primary.rel, tsjDir, tilesetsList,
       maps: tmjs, mapsDirDefault, registryMobs, tilesets: tsjs,
       tileUrl: (dir, img) => {
         const rel = normRel(dir, img);
@@ -240,42 +470,65 @@
     }, onProgress);
   }
 
-  // 由 assets 元信息 + 瓦片图片 URL 解析器构建材质 / 图案 / 碰撞数据库（服务端模式与静态模式共用）
+  // 由 assets 元信息 + 瓦片图片 URL 解析器构建材质 / 图案 / 碰撞数据库（本地服务 / 文件夹 / 在线素材库共用）
   async function buildDatabase(meta, onProgress) {
-    const tsj = meta.tsj;
-    const tiles = Array.isArray(tsj.tiles) ? tsj.tiles.filter((t) => t.image) : [];
-    if (!tiles.length) throw new Error('tileset.tsj 里没有任何带 image 的瓦片');
+    let primaryRel = meta.tsjRel || '';
+    const list = (Array.isArray(meta.tilesetsList) && meta.tilesetsList.length)
+      ? meta.tilesetsList
+      : [{ rel: primaryRel, dir: meta.tsjDir || '', tsj: meta.tsj }];
+    if (!list.length || !list[0].tsj) throw new Error('没有可用的瓦片库');
 
-    // corner wangset：基础图案的权威来源（尤其是铁格栅这类细线瓦片，alpha 覆盖太低测不准）
-    const wangMask = new Map();
-    for (const ws of tsj.wangsets || []) {
-      if (ws.type !== 'corner') continue;
-      for (const wt of ws.wangtiles || []) {
-        const w = wt.wangid || [];
-        if (w.length < 8) continue;
-        const m = (w[7] ? 8 : 0) | (w[1] ? 4 : 0) | (w[3] ? 2 : 0) | (w[5] ? 1 : 0);
-        if (m) wangMask.set(wt.tileid, m);
+    // 收集所有瓦片任务
+    const jobs = [];
+    const tsjMap = new Map();
+    let totalTiles = 0;
+    for (const ent of list) {
+      const tsj = ent.tsj;
+      if (!tsj || !Array.isArray(tsj.tiles)) continue;
+      const rel = ent.rel || '';
+      const dir = ent.dir != null ? ent.dir : dirOf(rel);
+      const wangMask = new Map();
+      for (const ws of tsj.wangsets || []) {
+        if (ws.type !== 'corner') continue;
+        for (const wt of ws.wangtiles || []) {
+          const w = wt.wangid || [];
+          if (w.length < 8) continue;
+          const m = (w[7] ? 8 : 0) | (w[1] ? 4 : 0) | (w[3] ? 2 : 0) | (w[5] ? 1 : 0);
+          if (m) wangMask.set(wt.tileid, m);
+        }
       }
+      const set = { rel, dir, tsj, tilesById: new Map(), tiles: [], tilecount: tsj.tilecount || (tsj.tiles || []).length || 0, wangMask };
+      tsjMap.set(rel, set);
+      const tiles = tsj.tiles.filter((t) => t && t.image);
+      totalTiles += tiles.length;
+      for (const t of tiles) jobs.push({ set, t, tsj, wangMask });
     }
+    if (!jobs.length) throw new Error('瓦片库里没有任何带 image 的瓦片');
+    if (!tsjMap.has(primaryRel)) primaryRel = list.find((e) => tsjMap.has(e.rel)) ? list.find((e) => tsjMap.has(e.rel)).rel : tsjMap.keys().next().value;
 
-    const tsjDir = meta.tsjDir || '';
+    const primaryTsj = tsjMap.get(primaryRel).tsj;
     const db = {
-      dir: meta.dir, abs: meta.abs, assetBase: meta.assetBase, tsj, staticMode: !!meta.staticMode, readText: meta.readText,
-      tsjRel: meta.tsjRel || '', tsjDir,
+      dir: meta.dir, abs: meta.abs, assetBase: meta.assetBase,
+      staticMode: !!meta.staticMode, online: !!meta.online, readOnly: !!(meta.readOnly || meta.online),
+      official: meta.official || null, metaMaps: meta.metaMaps || null,
+      readText: meta.readText,
+      tsj: primaryTsj, tsjRel: primaryRel, tsjDir: dirOf(primaryRel),
+      tilesets: tsjMap, primaryTileset: tsjMap.get(primaryRel),
       maps: meta.maps || [], mapsDirDefault: meta.mapsDirDefault || 'static/maps', registryMobs: meta.registryMobs || [],
-      tilewidth: tsj.tilewidth || 256, tileheight: tsj.tileheight || 256,
+      tilewidth: primaryTsj.tilewidth || 256, tileheight: primaryTsj.tileheight || 256,
       tilesById: new Map(), tilesByName: new Map(), materials: new Map(), materialList: [],
       _flipCache: new Map(), _swatchCache: new Map(),
       transformPoint, transformMask, flipRawBits, flagsFromRaw, pointInPolygon, popcount,
       materialLabel,
     };
 
-    const total = tiles.length;
     let done = 0;
-    const records = await Promise.all(tiles.map(async (t) => {
+    const records = await Promise.all(jobs.map(async (job) => {
+      const { set, t, tsj, wangMask } = job;
       const name = String(t.image).replace(/^.*[\\/]/, '').replace(/\.svg$/i, '');
-      const url = meta.tileUrl(tsjDir, t.image);
-      const img = await loadImage(url);
+      let img = null;
+      if (meta.loadTileImage) img = await meta.loadTileImage(set.dir, t.image);
+      else img = await loadImage(meta.tileUrl(set.dir, t.image), meta.cors);
       const parsed = parseTileName(name);
       let cov = [0, 0, 0, 0], color = '#555';
       if (img) { const s = sampleTile(img); cov = s.cov; color = s.color; }
@@ -288,24 +541,31 @@
         if (cov[2] > 0.32) mask |= 1;
       }
       done++;
-      if (onProgress) onProgress(done, total);
+      if (onProgress) onProgress(done, totalTiles);
+      const props = t.properties || [];
+      const hasCover = props.some((q) => q.name === 'covers_everything' && (q.value === true || q.value === 'true'));
       return {
-        id: t.id, name, image: t.image, url, img, variant: parsed.variant, shape: parsed.shape,
+        id: t.id, tsjRel: set.rel, name, image: t.image, url: '', img, variant: parsed.variant, shape: parsed.shape,
         material: parsed.material, mask, cov, color,
         collision: parseCollisionShapes(t, tsj),
-        props: t.properties || [],
+        props, hasCover, fromWang: wangMask.has(t.id),
       };
     }));
 
+    // 分配全局 uid，并建立 tsj 本地 id / 全局 uid 两套索引
+    let uid = 0;
     for (const rec of records) {
-      db.tilesById.set(rec.id, rec);
+      rec.uid = ++uid;
+      db.tilesById.set(rec.uid, rec);
       db.tilesByName.set(rec.name, rec);
+      const set = tsjMap.get(rec.tsjRel);
+      if (set) { set.tilesById.set(rec.id, rec); set.tiles.push(rec); }
       let mat = db.materials.get(rec.material);
       if (!mat) {
         mat = {
           key: rec.material, label: materialLabel(rec.material), tiles: [], patterns: new Map(),
-          resolve: new Array(16).fill(null), variants: [], kind: 'full', swatchTileId: rec.id,
-          color: rec.color, hasCollision: false, fromWang: false,
+          resolve: new Array(16).fill(null), variants: [], kind: 'full', swatchTileId: rec.uid,
+          color: rec.color, hasCollision: false, fromWang: false, hidden: false,
         };
         db.materials.set(rec.material, mat);
         db.materialList.push(mat);
@@ -320,12 +580,14 @@
         for (let flags = 0; flags < 8; flags++) {
           const pat = transformMask(tile.mask, flags);
           if (!pat) continue;
-          let list = mat.patterns.get(pat);
-          if (!list) { list = []; mat.patterns.set(pat, list); }
-          if (!list.some((e) => e.tileId === tile.id && e.flags === flags)) list.push({ tileId: tile.id, flags, variant: tile.variant });
+          let list2 = mat.patterns.get(pat);
+          if (!list2) { list2 = []; mat.patterns.set(pat, list2); }
+          if (!list2.some((e) => e.uid === tile.uid && e.flags === flags)) {
+            list2.push({ uid: tile.uid, tileId: tile.id, tsjRel: tile.tsjRel, flags, variant: tile.variant });
+          }
         }
       }
-      for (const list of mat.patterns.values()) list.sort((a, b) => (a.flags - b.flags) || (a.tileId - b.tileId));
+      for (const list2 of mat.patterns.values()) list2.sort((a, b) => (a.flags - b.flags) || (a.uid - b.uid));
       const avail = [...mat.patterns.keys()].filter((p) => p !== 0);
       mat.variants = [...new Set(mat.tiles.map((t) => t.variant))].sort((a, b) => a - b);
       mat.maxVariant = Math.max(0, ...mat.variants);
@@ -339,7 +601,7 @@
       //       · 桥 / 蚁穴 / 入口 / 地窖门 / 金字塔等（full 且无 covers_everything）：无描边（erode=false）
       // 判定：quad（有全部 13 种图案）→ wall；partial 有图案 15（沙地/苔草）→ ground，否则 → overlay(erode)；
       //       full：瓦片带 covers_everything → 地板 ground，否则 → overlay(无描边)
-      const allCover = mat.tiles.every((t) => (t.props || []).some((q) => q.name === 'covers_everything' && (q.value === true || q.value === 'true')));
+      const allCover = mat.tiles.every((t) => t.hasCover);
       let role;
       if (mat.kind === 'quad') role = 'wall';
       else if (mat.kind === 'partial') role = mat.patterns.has(15) ? 'ground' : 'overlay';
@@ -349,14 +611,19 @@
       mat.isWall = role === 'wall';
       mat.isOverlay = role === 'overlay';
       mat.erode = role === 'wall' || (role === 'overlay' && mat.kind === 'partial');
+      // 新官方瓦片库里大量「单张装饰贴图」（garden_clover / ant_hell_shelf_l 等）：不在主瓦片库里、
+      // 没有 wangset / covers_everything / 碰撞 / 形状后缀的单瓦片材质 → 不进材质面板（但仍可解析、渲染、编辑）
+      const inPrimary = mat.tiles.some((t) => t.tsjRel === primaryRel);
+      const hasStructure = mat.tiles.some((t) => t.fromWang || t.hasCover || (t.collision && t.collision.length) || t.shape);
+      mat.hidden = !inPrimary && !hasStructure && mat.tiles.length <= 1;
       // 代表瓦片（画材质色块用）：覆盖最多、flags=0、变体最小
       let best = mat.tiles[0], bestScore = -1;
       for (const t of mat.tiles) {
         const sc = popcount(t.mask) * 100 - t.variant;
         if (sc > bestScore) { bestScore = sc; best = t; }
       }
-      mat.swatchTileId = best.id;
-      // 每个图案 × 变体 → 最优瓦片+翻转；缺的图案按「最接近」回退（先重叠多，再多覆盖少，再漏覆盖少）
+      mat.swatchTileId = best.uid;
+      // 每个图案 × 变体 → 候选瓦片列表（主瓦片库优先，其次 flags / uid）；缺的图案按「最接近」回退
       for (let pat = 1; pat < 16; pat++) {
         let srcPat = pat;
         if (!mat.patterns.has(srcPat)) {
@@ -369,32 +636,107 @@
           srcPat = bestP;
         }
         if (srcPat == null) continue;
-        const list = mat.patterns.get(srcPat) || [];
+        const list2 = mat.patterns.get(srcPat) || [];
         const row = new Array(16).fill(null);
         for (let v = 0; v < 16; v++) {
-          let pick = list.find((e) => e.variant === v);
-          if (!pick) pick = list[0];
-          if (pick) row[v] = { tileId: pick.tileId, flags: pick.flags, approx: srcPat !== pat, srcPat };
+          let picks = list2.filter((e) => e.variant === v);
+          if (!picks.length) picks = list2.slice();
+          picks = picks.slice().sort((a, b) => ((a.tsjRel === primaryRel) ? 0 : 1) - ((b.tsjRel === primaryRel) ? 0 : 1) || (a.flags - b.flags) || (a.uid - b.uid));
+          row[v] = picks.length ? picks.map((e) => ({ uid: e.uid, tileId: e.tileId, tsjRel: e.tsjRel, flags: e.flags, variant: e.variant, approx: srcPat !== pat, srcPat })) : null;
         }
         mat.resolve[pat] = row;
       }
-      mat.fromWang = mat.tiles.some((t) => wangMask.has(t.id));
+      mat.fromWang = mat.tiles.some((t) => t.fromWang);
     }
 
-    db.resolve = function (matKey, pat, variant) {
+    // preferTsjs：按 doc 里已有的瓦片库优先解析（没有偏好时用主瓦片库优先的顺序）
+    db.resolve = function (matKey, pat, variant, preferTsjs) {
       if (!pat || !matKey) return null;
       const mat = db.materials.get(matKey);
       if (!mat) return null;
       const row = mat.resolve[pat & 15];
       if (!row) return null;
-      return row[Math.max(0, Math.min(15, variant | 0))] || row[0] || null;
+      const picks = row[Math.max(0, Math.min(15, variant | 0))] || row[0];
+      if (!picks || !picks.length) return null;
+      if (preferTsjs && preferTsjs.length) {
+        for (const rel of preferTsjs) {
+          const hit = picks.find((p) => p.tsjRel === rel);
+          if (hit) return hit;
+        }
+      }
+      return picks[0];
     };
-    db.tileFromGid = function (rawGid, firstgid) {
+    // 把地图里的 tileset source（相对 tmj 文件）解析成相对 assets 根的路径（如 static/tiles/garden.tsj）
+    db.tilesetRelFor = function (doc, source) {
+      const mapDir = doc && doc.path ? dirOf(doc.path) : (db.mapsDirDefault || 'static/maps');
+      return normRel(mapDir, source);
+    };
+    db.resolveTsjRel = db.tilesetRelFor;
+    db.preferTsjs = function (doc) {
+      const out = [];
+      for (const e of (doc && doc.tilesetsRaw) || []) {
+        const rel = db.tilesetRelFor(doc, e.source);
+        if (db.tilesets.has(rel) && !out.includes(rel)) out.push(rel);
+      }
+      return out;
+    };
+    db.relSourceFor = function (doc, tsjRel) {
+      const mapDir = doc && doc.path ? dirOf(doc.path) : (db.mapsDirDefault || 'static/maps');
+      const from = String(mapDir || '').split('/').filter(Boolean);
+      const to = String(tsjRel || '').split('/').filter(Boolean);
+      let i = 0;
+      while (i < from.length && i < to.length && from[i] === to[i]) i++;
+      return '../'.repeat(from.length - i) + to.slice(i).join('/');
+    };
+    // 确保 doc.tilesetsRaw 里有 tsjRel 这一项（没有就追加 firstgid 并返回该项）
+    db.ensureTilesetEntry = function (doc, tsjRel) {
+      if (!doc.tilesetsRaw || !doc.tilesetsRaw.length) {
+        doc.tilesetsRaw = [{ firstgid: doc.firstgid || 1, source: doc.tilesetSource || '../tiles/tileset.tsj' }];
+      }
+      for (const e of doc.tilesetsRaw) {
+        if (db.tilesetRelFor(doc, e.source) === tsjRel) return e;
+      }
+      let maxEnd = 0;
+      for (const e of doc.tilesetsRaw) {
+        const rel = db.tilesetRelFor(doc, e.source);
+        const set = db.tilesets.get(rel);
+        const cnt = set ? (set.tilecount || set.tiles.length || 1) : 1;
+        const end = (e.firstgid || 1) + cnt;
+        if (end > maxEnd) maxEnd = end;
+      }
+      const entry = { firstgid: maxEnd || 1, source: db.relSourceFor(doc, tsjRel) };
+      doc.tilesetsRaw.push(entry);
+      return entry;
+    };
+    db.tileFromGid = function (rawGid, docOrFirstgid) {
       const gid = (rawGid & 0x0fffffff) >>> 0;
       if (!gid) return null;
-      const tile = db.tilesById.get(gid - (firstgid || 1));
-      if (!tile) return null;
-      return { tile, flags: flagsFromRaw(rawGid) };
+      if (docOrFirstgid && typeof docOrFirstgid === 'object') {
+        const doc = docOrFirstgid;
+        let best = null;
+        for (const e of doc.tilesetsRaw || []) {
+          const fg = e.firstgid || 1;
+          if (gid >= fg && (!best || fg > (best.firstgid || 1))) best = e;
+        }
+        if (best) {
+          const rel = db.tilesetRelFor(doc, best.source);
+          const set = db.tilesets.get(rel);
+          if (set) {
+            const tile = set.tilesById.get(gid - (best.firstgid || 1));
+            if (tile) return { tile, flags: flagsFromRaw(rawGid), tsjRel: rel };
+          }
+        }
+        // 回退：按主瓦片库 firstgid 解析
+        const prim = db.primaryTileset;
+        if (prim) {
+          const tile = prim.tilesById.get(gid - (doc.firstgid || 1));
+          if (tile) return { tile, flags: flagsFromRaw(rawGid), tsjRel: prim.rel };
+        }
+        return null;
+      }
+      const prim = db.primaryTileset;
+      const tile = prim && prim.tilesById.get(gid - (docOrFirstgid || 1));
+      return tile ? { tile, flags: flagsFromRaw(rawGid), tsjRel: prim.rel } : null;
     };
     db.flippedCanvas = function (tileId, flags) {
       const key = tileId + '#' + flags;
@@ -438,15 +780,22 @@
       db._swatchCache.set(key, cv);
       return cv;
     };
+    const visibleMats = db.materialList.filter((m) => !m.hidden);
     db.stats = {
-      tiles: records.length, materials: db.materialList.length,
-      quad: db.materialList.filter((m) => m.kind === 'quad').length,
-      full: db.materialList.filter((m) => m.kind === 'full').length,
-      partial: db.materialList.filter((m) => m.kind === 'partial').length,
+      tilesets: tsjMap.size,
+      tiles: records.length, materials: visibleMats.length,
+      decor: db.materialList.length - visibleMats.length,
+      quad: visibleMats.filter((m) => m.kind === 'quad').length,
+      full: visibleMats.filter((m) => m.kind === 'full').length,
+      partial: visibleMats.filter((m) => m.kind === 'partial').length,
       missingImages: records.filter((r) => !r.img).length,
     };
     return db;
   }
 
-  ME.DB = { loadDatabase, loadDatabaseFromFiles, parseTileName, transformPoint, transformMask, flipRawBits, flagsFromRaw, materialLabel, ALL_PATTERNS };
+  ME.DB = {
+    loadDatabase, loadDatabaseFromFiles, loadDatabaseOnline, buildDatabase,
+    parseTileName, transformPoint, transformMask, flipRawBits, flagsFromRaw, materialLabel,
+    ALL_PATTERNS, CANDIDATE_MAPS, CANDIDATE_TSJS, ONLINE_DIR, parseOfficialHash, parseI18nMobs,
+  };
 })();

@@ -15,9 +15,11 @@
 'use strict';
 
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { execFileSync } = require('child_process');
 
 const ROOT = __dirname;   // 编辑器自身就是这个仓库的根（静态托管时根目录 index.html 即编辑器）
 
@@ -162,6 +164,124 @@ function resolveAssetsDir(dirArg) {
   return resolveFromRoot(dirArg);
 }
 
+// ---------------- florr 官方 CDN（在线素材库） ----------------
+// 官方站点首页里带 versionHash；资源在 https://static.florr.io/<hash>/…（CORS: *）。
+// 注意：florr.io 首页有 Cloudflare 质询，Node 的 TLS 指纹可能被拦 → 失败时退回系统 curl。
+const OFFICIAL_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const OFFICIAL_MAP_CANDIDATES = [
+  'a', 'ant_hell', 'ant_hole1', 'ant_hole2', 'ant_hole3', 'ant_hole4', 'ant_hole5', 'b',
+  'battle_royale', 'crystal_room', 'desert', 'factory', 'garden', 'hel', 'jungle', 'ocean',
+  'pvp1', 'pvp2', 'pvp3', 'sewers', 'training_grounds', 'worm',
+  'br/main', 'br/ant_hell', 'br/factory', 'br/hel', 'br/ocean', 'br/sewers', 'br/victory',
+];
+const OFFICIAL_TSJ_CANDIDATES = [
+  'static/tiles/tileset.tsj', 'static/tiles/garden.tsj', 'static/tiles/ant_hell.tsj', 'static/tiles/arena.tsj',
+  'static/tiles/desert.tsj', 'static/tiles/factory.tsj', 'static/tiles/jungle.tsj', 'static/tiles/ocean.tsj',
+  'static/tiles/pyramid.tsj', 'static/tiles/sewers.tsj', 'static/tiles/hel.tsj', 'static/tiles/shipwreck.tsj',
+  'static/tiles/worm.tsj',
+];
+
+function httpRequest(url, opts) {
+  return new Promise((resolve, reject) => {
+    opts = opts || {};
+    let req;
+    const lib = url.startsWith('https:') ? https : http;
+    try {
+      req = lib.request(url, { method: opts.method || 'GET', headers: Object.assign({ 'User-Agent': OFFICIAL_UA }, opts.headers || {}) }, (res) => {
+        if (opts.headOnly) { res.resume(); resolve({ status: res.statusCode, headers: res.headers, body: Buffer.alloc(0) }); return; }
+        const chunks = [];
+        let total = 0;
+        const max = opts.maxBytes || 40 * 1024 * 1024;
+        res.on('data', (c) => { total += c.length; if (total > max) { req.destroy(); reject(new Error('响应过大')); return; } chunks.push(c); });
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+    } catch (e) { reject(e); return; }
+    req.setTimeout(opts.timeout || 20000, () => { req.destroy(new Error('请求超时')); });
+    req.on('error', reject);
+    req.end();
+  });
+}
+async function httpGetFollow(url, opts, depth) {
+  const r = await httpRequest(url, opts);
+  if ([301, 302, 303, 307, 308].includes(r.status) && r.headers.location && (depth || 0) < 4) {
+    const next = new URL(r.headers.location, url).toString();
+    return httpGetFollow(next, opts, (depth || 0) + 1);
+  }
+  return r;
+}
+function parseOfficialHash(html) {
+  const s = String(html || '');
+  const m = /versionHash\s*=\s*["']([0-9a-f]{40})["']/.exec(s) || /baseHref\s*=\s*["']\/\/static\.florr\.io\/([0-9a-f]{40})\//.exec(s);
+  return m ? m[1] : null;
+}
+async function fetchOfficialHashLive() {
+  const headers = { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': 'https://florr.io/' };
+  try {
+    const r = await httpGetFollow('https://florr.io/', { headers, timeout: 15000 });
+    const h = r.status === 200 ? parseOfficialHash(r.body.toString('utf8')) : null;
+    if (h) return h;
+  } catch (e) { /* fall through to curl */ }
+  try {
+    const out = execFileSync('curl', ['-sS', '-m', '20', '--compressed', '-A', OFFICIAL_UA, '-H', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'https://florr.io/'], { encoding: 'utf8', timeout: 25000, maxBuffer: 8 * 1024 * 1024 });
+    return parseOfficialHash(out);
+  } catch (e) { return null; }
+}
+async function mapPool(items, limit, fn) {
+  const out = new Array(items.length);
+  let idx = 0;
+  const workers = [];
+  for (let k = 0; k < Math.min(limit, items.length); k++) {
+    workers.push((async () => {
+      for (;;) {
+        const i = idx++;
+        if (i >= items.length) return;
+        try { out[i] = await fn(items[i], i); } catch (e) { out[i] = null; }
+      }
+    })());
+  }
+  await Promise.all(workers);
+  return out;
+}
+let officialCache = { at: 0, data: null };
+async function getOfficialInfo(force) {
+  if (!force && officialCache.data && Date.now() - officialCache.at < 5 * 60 * 1000) return officialCache.data;
+  let hash = await fetchOfficialHashLive();
+  let source = 'live';
+  let maps = null, tsjs = null, updated = new Date().toISOString();
+  if (!hash) {
+    // 回退：仓库里的 official.json（由 GitHub Actions 定时刷新）
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(ROOT, 'official.json'), 'utf8'));
+      if (j && /^[0-9a-f]{40}$/.test(j.hash || '')) {
+        hash = j.hash; source = 'official.json'; maps = j.maps || null; tsjs = j.tsjs || null; updated = j.updated || updated;
+      }
+    } catch (e) { /* ignore */ }
+  }
+  if (!hash) return null;
+  const base = 'https://static.florr.io/' + hash + '/';
+  if (!maps) {
+    const res = await mapPool(OFFICIAL_MAP_CANDIDATES, 8, async (n) => {
+      try {
+        const r = await httpRequest(base + 'static/maps/' + n + '.tmj', { method: 'HEAD', headOnly: true, timeout: 12000 });
+        return r.status === 200 ? n : null;
+      } catch (e) { return null; }
+    });
+    maps = res.filter(Boolean);
+  }
+  if (!tsjs) {
+    const res = await mapPool(OFFICIAL_TSJ_CANDIDATES, 8, async (rel) => {
+      try {
+        const r = await httpRequest(base + rel, { method: 'HEAD', headOnly: true, timeout: 12000 });
+        return r.status === 200 ? rel : null;
+      } catch (e) { return null; }
+    });
+    tsjs = res.filter(Boolean);
+  }
+  const data = { ok: true, hash, base, maps, tsjs, updated, source };
+  officialCache = { at: Date.now(), data };
+  return data;
+}
+
 function sendJson(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
@@ -184,6 +304,30 @@ async function handleApi(req, res, u) {
 
   if (req.method === 'GET' && p === '/api/editor/info') {
     return sendJson(res, 200, { cwd: relToRoot(ROOT), assets: ARGS.assets || '' });
+  }
+
+  // 在线素材库：实时获取 florr 官方版本号 + 探测官方地图 / 瓦片库名单（失败时回退 official.json）
+  if (req.method === 'GET' && p === '/api/editor/official') {
+    try {
+      const info = await getOfficialInfo(u.searchParams.get('force') === '1');
+      if (!info) return sendJson(res, 502, { error: '无法获取 florr 官方版本号（florr.io 不可达且没有 official.json）' });
+      return sendJson(res, 200, info);
+    } catch (e) { return sendJson(res, 502, { error: '获取官方版本号失败：' + e.message }); }
+  }
+
+  // 在线素材库文件代理（本地服务模式下的兜底：浏览器直连 static.florr.io 失败时走这里）
+  if (req.method === 'GET' && p === '/api/editor/official-raw') {
+    const hash = u.searchParams.get('hash') || '';
+    const rel = u.searchParams.get('path') || '';
+    if (!/^[0-9a-f]{40}$/.test(hash)) return sendJson(res, 400, { error: 'hash 不合法' });
+    if (!/^(static\/(tiles|maps|i18n)\/|mobs\/|petals\/)[A-Za-z0-9_./-]+$/.test(rel) || rel.includes('..')) return sendJson(res, 400, { error: 'path 不合法' });
+    try {
+      const r = await httpRequest('https://static.florr.io/' + hash + '/' + rel, { timeout: 30000 });
+      if (r.status !== 200) return sendText(res, r.status === 404 ? 404 : 502, 'upstream ' + r.status);
+      const ct = r.headers['content-type'] || 'application/octet-stream';
+      res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': 'no-store' });
+      return res.end(r.body);
+    } catch (e) { return sendText(res, 502, 'proxy error: ' + e.message); }
   }
 
   // 文件夹浏览器：列子目录（并标记哪些像 assets 文件夹）
@@ -219,8 +363,16 @@ async function handleApi(req, res, u) {
     try { tsj = JSON.parse(fs.readFileSync(path.join(abs, scan.tsjDefault), 'utf8')); }
     catch (e) { return sendJson(res, 400, { error: '瓦片库解析失败：' + e.message }); }
     if (!tsj || !Array.isArray(tsj.tiles)) return sendJson(res, 400, { error: '瓦片库缺少 tiles 数组' });
+    // 多瓦片库：把 assets 里所有 tsj 都带上（官方新版地图会引用多个 tsj）
+    const tsjs = [];
+    for (const t of scan.tilesets.slice(0, 32)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(abs, t.rel), 'utf8'));
+        if (parsed && Array.isArray(parsed.tiles)) tsjs.push({ rel: t.rel, tsj: parsed });
+      } catch (e) { /* 跳过损坏的 tsj */ }
+    }
     return sendJson(res, 200, {
-      ok: true, dir: dirArg, abs: scan.abs, tilesets: scan.tilesets, tsjRel: scan.tsjDefault, tsjDir: scan.tsjDir, tsj,
+      ok: true, dir: dirArg, abs: scan.abs, tilesets: scan.tilesets, tsjRel: scan.tsjDefault, tsjDir: scan.tsjDir, tsj, tsjs,
       maps: scan.maps, mapsDirDefault: scan.mapsDirDefault, registryMobs: scan.registryMobs,
       assetBase: '/api/editor/asset?dir=' + encodeURIComponent(dirArg) + '&file=',
     });
@@ -268,6 +420,10 @@ async function handleApi(req, res, u) {
     const dirArg = String(body.dir || '');
     let target = String(body.path || '').trim();
     const content = String(body.content || '');
+    // 在线素材库为只读：只能导出到本地，不能写回素材库
+    if (body.readonly === true || /^[a-z][a-z0-9+.-]*:\/\//i.test(dirArg) || /在线素材库/.test(dirArg)) {
+      return sendJson(res, 403, { error: '在线素材库为只读，不能保存到素材库；请使用导出 / 下载 tmj 到本地' });
+    }
     if (!target) return sendJson(res, 400, { error: '缺少保存路径 path' });
     if (!/\.tmj$/i.test(target)) target += '.tmj';
     let abs;

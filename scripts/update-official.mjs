@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+// scripts/update-official.mjs — 抓取 florr 官方最新版本号，探测官方地图 / 瓦片库名单，写入 official.json
+//
+// 在线素材库（静态托管 / 本地服务）用 official.json 作为「florr 官方 CDN 版本号」的同源来源：
+//   florr.io 首页 → versionHash = "<40位hex>" → 资源在 https://static.florr.io/<hash>/…
+// GitHub Actions 定时运行本脚本并提交 official.json（见 .github/workflows/update-official.yml）。
+//
+// 用法：node scripts/update-official.mjs [--check]
+//   --check  只打印结果，不写 official.json
+import fs from 'node:fs';
+import path from 'node:path';
+import https from 'node:https';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = path.join(ROOT, 'official.json');
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+// 与 js/db.js、server.js 的候选名单保持一致（探测只保留真实存在的）
+const MAP_CANDIDATES = [
+  'a', 'ant_hell', 'ant_hole1', 'ant_hole2', 'ant_hole3', 'ant_hole4', 'ant_hole5', 'b',
+  'battle_royale', 'crystal_room', 'desert', 'factory', 'garden', 'hel', 'jungle', 'ocean',
+  'pvp1', 'pvp2', 'pvp3', 'sewers', 'training_grounds', 'worm',
+  'br/main', 'br/ant_hell', 'br/factory', 'br/hel', 'br/ocean', 'br/sewers', 'br/victory',
+];
+const TSJ_CANDIDATES = [
+  'static/tiles/tileset.tsj', 'static/tiles/garden.tsj', 'static/tiles/ant_hell.tsj', 'static/tiles/arena.tsj',
+  'static/tiles/desert.tsj', 'static/tiles/factory.tsj', 'static/tiles/jungle.tsj', 'static/tiles/ocean.tsj',
+  'static/tiles/pyramid.tsj', 'static/tiles/sewers.tsj', 'static/tiles/hel.tsj', 'static/tiles/shipwreck.tsj',
+  'static/tiles/worm.tsj',
+];
+
+function parseHash(html) {
+  const s = String(html || '');
+  const m = /versionHash\s*=\s*["']([0-9a-f]{40})["']/.exec(s) || /baseHref\s*=\s*["']\/\/static\.florr\.io\/([0-9a-f]{40})\//.exec(s);
+  return m ? m[1] : null;
+}
+
+function request(url, opts = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, {
+      method: opts.method || 'GET',
+      headers: Object.assign({ 'User-Agent': UA, 'Accept': '*/*', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': 'https://florr.io/' }, opts.headers || {}),
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && (opts.depth || 0) < 4) {
+        res.resume();
+        const next = new URL(res.headers.location, url).toString();
+        request(next, Object.assign({}, opts, { depth: (opts.depth || 0) + 1 })).then(resolve, reject);
+        return;
+      }
+      if (opts.headOnly) { res.resume(); resolve({ status: res.statusCode, body: '' }); return; }
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.setTimeout(opts.timeout || 20000, () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function fetchHomeHtml() {
+  // 1) Node https（Cloudflare 有时会质询非浏览器 TLS）
+  try {
+    const r = await request('https://florr.io/', { headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
+    if (r.status === 200 && parseHash(r.body)) return r.body;
+  } catch (e) { /* try curl */ }
+  // 2) 系统 curl（GitHub Actions / Windows 10+ 都自带）
+  for (const extra of [[], ['--http1.1']]) {
+    try {
+      const out = execFileSync('curl', ['-sS', '-m', '20', '--compressed', '-A', UA, '-H', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', ...extra, 'https://florr.io/'], { encoding: 'utf8', timeout: 25000, maxBuffer: 8 * 1024 * 1024 });
+      if (parseHash(out)) return out;
+    } catch (e) { /* try next */ }
+  }
+  // 3) 公开 CORS 代理兜底
+  for (const u of ['https://api.allorigins.win/raw?url=' + encodeURIComponent('https://florr.io/')]) {
+    try {
+      const r = await request(u, { timeout: 30000 });
+      if (r.status === 200 && parseHash(r.body)) return r.body;
+    } catch (e) { /* ignore */ }
+  }
+  return null;
+}
+
+async function pool(items, limit, fn) {
+  const out = new Array(items.length);
+  let idx = 0;
+  const workers = [];
+  for (let k = 0; k < Math.min(limit, items.length); k++) {
+    workers.push((async () => {
+      for (;;) {
+        const i = idx++;
+        if (i >= items.length) return;
+        try { out[i] = await fn(items[i]); } catch (e) { out[i] = null; }
+      }
+    })());
+  }
+  await Promise.all(workers);
+  return out;
+}
+
+(async () => {
+  const checkOnly = process.argv.includes('--check');
+  const html = await fetchHomeHtml();
+  const hash = parseHash(html);
+  if (!hash) { console.error('无法从 florr.io 获取 versionHash（可能被 Cloudflare 拦截）'); process.exit(1); }
+  const base = 'https://static.florr.io/' + hash + '/';
+  console.log('versionHash:', hash);
+  const [mapsRaw, tsjsRaw] = await Promise.all([
+    pool(MAP_CANDIDATES, 8, async (n) => {
+      const r = await request(base + 'static/maps/' + n + '.tmj', { method: 'HEAD', headOnly: true, timeout: 12000 });
+      return r.status === 200 ? n : null;
+    }),
+    pool(TSJ_CANDIDATES, 8, async (rel) => {
+      const r = await request(base + rel, { method: 'HEAD', headOnly: true, timeout: 12000 });
+      return r.status === 200 ? rel : null;
+    }),
+  ]);
+  const maps = mapsRaw.filter(Boolean);
+  const tsjs = tsjsRaw.filter(Boolean);
+  if (!maps.length || !tsjs.length) { console.error('探测失败：maps=' + maps.length + ' tsjs=' + tsjs.length); process.exit(1); }
+  let prev = null;
+  try { prev = JSON.parse(fs.readFileSync(OUT, 'utf8')); } catch (e) { /* ignore */ }
+  const same = prev && prev.hash === hash && JSON.stringify(prev.maps) === JSON.stringify(maps) && JSON.stringify(prev.tsjs) === JSON.stringify(tsjs);
+  const data = {
+    source: 'florr.io',
+    updated: same && prev.updated ? prev.updated : new Date().toISOString(),
+    hash,
+    base,
+    maps,
+    tsjs,
+  };
+  console.log('maps:', maps.length, maps.join(', '));
+  console.log('tsjs:', tsjs.length, tsjs.join(', '));
+  if (checkOnly) { console.log(JSON.stringify(data, null, 2)); return; }
+  if (same) { console.log('official.json 无变化'); return; }
+  fs.writeFileSync(OUT, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  console.log('已写入', OUT);
+})().catch((e) => { console.error('ERR', e); process.exit(1); });

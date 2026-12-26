@@ -452,3 +452,24 @@ kbd {
 }
 .sp-chip:hover { border-color: var(--accent); color: #fff; }
 .sp-chip:active { transform: translateY(1px); }
+
+/* ---------------- 在线素材库（florr 官方 CDN · 只读） ---------------- */
+.online-badge {
+  display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px;
+  background: rgba(98, 217, 111, .14); border: 1px solid rgba(98, 217, 111, .5);
+  color: var(--green); font-size: 11px; font-weight: 700; white-space: nowrap;
+}
+.online-badge.hidden { display: none; }
+.db-online { margin: 10px 0 0; padding: 10px; border: 2px solid var(--line2); border-radius: 12px; background: var(--panel2); }
+.db-online .btn.wide { width: 100%; }
+.online-desc { margin-top: 7px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.online-desc b { color: var(--gold); }
+.db-or { display: flex; align-items: center; gap: 8px; margin: 12px 0 8px; color: var(--muted); font-size: 11px; }
+.db-or::before, .db-or::after { content: ''; height: 1px; background: var(--line2); flex: 1; }
+.map-item.online .mi-size { color: var(--green); }
+.info-line.multi-ts { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ts-chip {
+  display: inline-block; padding: 1px 6px; border-radius: 6px; background: var(--panel3);
+  border: 1px solid var(--line2); color: var(--text); font-size: 10.5px;
+}
+.ts-chip.missing { color: var(--red); border-color: rgba(255, 107, 107, .5); }

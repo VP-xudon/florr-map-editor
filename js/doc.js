@@ -144,24 +144,24 @@
     layer.pat[ci] = isErodeMat(mat) ? autoPattern(layer.grid, W, doc.height, ci % W, (ci / W) | 0) : 15;
   }
 
-  // 取某格最终渲染/碰撞/导出用的瓦片（{tileId, flags} 或 null）
+  // 取某格最终渲染/碰撞/导出用的瓦片（{tileId: 全局 uid, flags} 或 null）
   function layerTileAt(doc, db, layer, tx, ty) {
     const W = doc.width;
     if (tx < 0 || ty < 0 || tx >= W || ty >= doc.height) return null;
     const i = ty * W + tx;
     if (layer.extraTiles.has(i)) {
-      const t = db.tileFromGid(layer.extraTiles.get(i), doc.firstgid);
-      return t ? { tileId: t.tile.id, flags: t.flags } : null;
+      const t = db.tileFromGid(layer.extraTiles.get(i), doc);
+      return t ? { tileId: t.tile.uid, flags: t.flags } : null;
     }
     const og = layer.origGid[i];
     if (og !== MOD) {
       if (!og) return null;
-      const t = db.tileFromGid(og, doc.firstgid);
-      return t ? { tileId: t.tile.id, flags: t.flags } : null;
+      const t = db.tileFromGid(og, doc);
+      return t ? { tileId: t.tile.uid, flags: t.flags } : null;
     }
     if (!layer.mat || !layer.pat[i]) return null;
-    const pick = db.resolve(layer.mat, layer.pat[i], layer.varTile[i]);
-    return pick ? { tileId: pick.tileId, flags: pick.flags } : null;
+    const pick = db.resolve(layer.mat, layer.pat[i], layer.varTile[i], db.preferTsjs ? db.preferTsjs(doc) : null);
+    return pick ? { tileId: pick.uid, flags: pick.flags } : null;
   }
 
   // ---------- 导入 ----------
@@ -210,7 +210,7 @@
         for (let i = 0; i < N; i++) {
           const rawGid = gids[i];
           if (!rawGid) continue;
-          const t = db.tileFromGid(rawGid, firstgid);
+          const t = db.tileFromGid(rawGid, doc);
           if (!t) { infos[i] = { rawGid, unknown: true }; continue; }
           const pat = db.transformMask(t.tile.mask, t.flags);
           infos[i] = { rawGid, tile: t.tile, pat };
@@ -251,9 +251,15 @@
     const og = layer.origGid[i];
     if (og !== MOD) return og >>> 0;
     if (!layer.mat || !layer.pat[i]) return 0;
-    const pick = db.resolve(layer.mat, layer.pat[i], layer.varTile[i]);
+    const pick = db.resolve(layer.mat, layer.pat[i], layer.varTile[i], db.preferTsjs ? db.preferTsjs(doc) : null);
     if (!pick) return 0;
-    return (((doc.firstgid + pick.tileId) >>> 0) | db.flipRawBits(pick.flags)) >>> 0;
+    // 多瓦片库：pick.tsjRel 必须出现在 doc.tilesetsRaw 里；没有就追加一项（firstgid 接在最后）
+    let firstgid = doc.firstgid || 1;
+    if (pick.tsjRel && db.ensureTilesetEntry) {
+      const entry = db.ensureTilesetEntry(doc, pick.tsjRel);
+      if (entry) firstgid = entry.firstgid || firstgid;
+    }
+    return (((firstgid + pick.tileId) >>> 0) | db.flipRawBits(pick.flags)) >>> 0;
   }
 
   async function exportTmj(doc, db) {
@@ -434,7 +440,7 @@
       const l = doc.stack[i];
       if (l.kind !== 'tile' || l.visible === false || !l.mat) continue;
       if (l.extraTiles && l.extraTiles.has(cell)) {
-        const t = db.tileFromGid(l.extraTiles.get(cell), doc.firstgid);
+        const t = db.tileFromGid(l.extraTiles.get(cell), doc);
         if (t) return t.tile.material;
         continue;
       }
@@ -450,7 +456,7 @@
       const l = doc.stack[i];
       if (l.kind !== 'tile' || l.visible === false || !l.mat) continue;
       if (l.extraTiles && l.extraTiles.has(cell)) {
-        const t = db.tileFromGid(l.extraTiles.get(cell), doc.firstgid);
+        const t = db.tileFromGid(l.extraTiles.get(cell), doc);
         if (t && t.tile.material === matKey) return true;
         continue;
       }
@@ -547,7 +553,7 @@
           const og = layer.origGid[i];
           if (og !== MOD) {
             if (!og) { layer.pat[i] = 0; continue; }
-            const t = db.tileFromGid(og, doc.firstgid);
+            const t = db.tileFromGid(og, doc);
             if (t) { layer.pat[i] = db.transformMask(t.tile.mask, t.flags); layer.grid[i] = 1; } else layer.pat[i] = 0;
           } else {
             recomputePatCell(doc, db, layer, i);

@@ -35,6 +35,7 @@
     </div>
 
     <div class="top-actions">
+      <span class="online-badge hidden" id="onlineBadge" title="当前使用在线素材库（florr 官方 CDN）：只读，不能写回素材库；保存 = 下载 tmj 到本地">在线素材库 · 只读</span>
       <button class="btn icon" id="btnUndo" title="撤销 (Ctrl+Z)">↶</button>
       <button class="btn icon" id="btnRedo" title="重做 (Ctrl+Y)">↷</button>
       <span class="sep"></span>
@@ -139,8 +140,13 @@
     </div>
 
     <div class="start-step" id="stepDb">
-      <div class="step-title"><i>1</i>选择 assets 文件夹（数据库父文件夹）<span class="req">必需</span></div>
-      <p class="step-desc">选一个符合格式的 <code>assets</code> 文件夹：里面要能找到瓦片库 <code>*.tsj</code>（如 <code>static/tiles/tileset.tsj</code>）与瓦片图片，通常还有 <code>static/maps/*.tmj</code> 地图；有 <code>registry.js</code> 时会自动提取生物名单。编辑器独立运行、不绑定任何项目路径——材质清单、图案 / 翻转表、碰撞多边形，以及已有地图里的参数名 / 取值、生成区预设都从这个文件夹里自动提取。</p>
+      <div class="step-title"><i>1</i>选择素材来源<span class="req">必需</span></div>
+      <p class="step-desc">可以直接用<b>在线素材库</b>（即取即用：从 florr 官方 CDN 拉取最新瓦片库与官方地图，只读，保存 = 下载 tmj 到本地），也可以选一个本地 <code>assets</code> 文件夹：里面要能找到瓦片库 <code>*.tsj</code>（如 <code>static/tiles/tileset.tsj</code>）与瓦片图片，通常还有 <code>static/maps/*.tmj</code> 地图；有 <code>registry.js</code> 时会自动提取生物名单。编辑器独立运行、不绑定任何项目路径——材质清单、图案 / 翻转表、碰撞多边形，以及已有地图里的参数名 / 取值、生成区预设都从素材里自动提取。</p>
+      <div class="db-online" id="dbRowOnline">
+        <button class="btn primary wide" id="btnLoadOnline">使用在线素材库（florr 官方 CDN · 即取即用）</button>
+        <div class="online-desc">无需本地素材文件夹，直接拉取官方最新瓦片库与全部官方地图（含多瓦片库地图）。<b>只读</b>：不能保存到素材库，只能导出 / 下载 tmj 到本地；需要联网。</div>
+      </div>
+      <div class="db-or"><span>或使用本地 assets 文件夹</span></div>
       <div class="db-row" id="dbRowServer">
         <input id="dbPath" class="input mono" placeholder="输入或浏览选择 assets 文件夹路径（例如 D:/florr/assets）" spellcheck="false" autocomplete="off">
         <button class="btn" id="btnBrowseAssets">浏览…</button>
@@ -150,7 +156,7 @@
         <input type="file" id="assetsDirInput" webkitdirectory directory multiple class="hidden">
         <button class="btn primary wide" id="btnPickAssetsDir">选择本地 assets 文件夹…</button>
       </div>
-      <p class="step-desc small hidden" id="staticHint">当前是<b>静态托管模式</b>（没有本地服务）：点上面按钮选择本地 assets 文件夹后，读取 / 编辑 / 渲染全部在浏览器里完成，<b>不会上传任何文件</b>；「保存 / 导出 tmj」会下载 tmj 文件。需要直接覆盖磁盘上的地图文件时，可克隆仓库本地运行 <code>node server.js</code>。</p>
+      <p class="step-desc small hidden" id="staticHint">当前是<b>静态托管模式</b>（没有本地服务）：点上面按钮选择本地 assets 文件夹后，读取 / 编辑 / 渲染全部在浏览器里完成，<b>不会上传任何文件</b>；「保存 / 导出 tmj」会下载 tmj 文件。在线素材库同样在浏览器里直接读官方 CDN，只读、保存 = 下载 tmj。需要直接覆盖磁盘上的地图文件时，可克隆仓库本地运行 <code>node server.js</code>。</p>
       <div class="db-cands" id="dbCands"></div>
       <div class="db-status" id="dbStatus"></div>
     </div>
