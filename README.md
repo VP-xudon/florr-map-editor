@@ -20,7 +20,7 @@
 
 > 官方新版地图是**多瓦片库**的（一张图引用多个 tsj，图层里还混有大量单张装饰贴图）。编辑器会加载全部 tsj、按名字合并同名材质、按地图的 `tilesets`（`firstgid + source`）精确解析 gid；装饰贴图（单张、无 wangset / 无 `covers_everything` / 无碰撞 / 不在主瓦片库）不进材质面板但仍会原样渲染与保留。编辑导出时优先用地图里已有的瓦片库，画了地图里没有的材质会自动往 `tilesets` 追加对应 tsj。
 >
-> 版本号来源：`official.json` 由 GitHub Actions 定时（每 30 分钟）运行 `scripts/update-official.mjs` 抓取 florr.io 首页的 `versionHash` 并探测官方地图 / 瓦片库名单后自动提交（见 `.github/workflows/update-official.yml`）。
+> 版本号来源：`official.json` 由 GitHub Actions 定时（每 30 分钟）运行 `scripts/update-official.mjs` 抓取 florr.io 首页的 `versionHash` 并探测官方地图 / 瓦片库名单后自动提交（见 `.github/workflows/update-official.yml`）。florr.io 首页有 Cloudflare 质询，GitHub Actions 机房 IP 常被拦截，此时工作流会保留现有 `official.json`（不报错），静态站继续使用该快照版本；本地服务模式（`node server.js`）总是实时抓取最新版本号；如果官方更新后旧快照被移除导致在线素材库打不开，在本地运行 `node scripts/update-official.mjs` 刷新 `official.json` 并提交即可（静态模式浏览器侧也会尝试公开 CORS 代理现抓版本号重试）。
 
 ### 方式 B：在线站点 + 本地 assets 文件夹（静态托管）
 
