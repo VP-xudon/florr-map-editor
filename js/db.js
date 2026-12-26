@@ -252,6 +252,27 @@
     return out;
   }
 
+  async function fetchHashViaProxies() {
+    // 浏览器直连 florr.io 首页没有 CORS，退回公开 CORS 代理（可能被 Cloudflare 质询 / 限流，仅作兜底）
+    const list = [
+      ['raw', 'https://api.allorigins.win/raw?url=' + encodeURIComponent('https://florr.io/')],
+      ['json', 'https://api.allorigins.win/get?url=' + encodeURIComponent('https://florr.io/')],
+      ['raw', 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent('https://florr.io/')],
+      ['raw', 'https://r.jina.ai/https://florr.io/'],
+    ];
+    for (const [kind, u] of list) {
+      try {
+        const r = await fetch(u, { cache: 'no-store' });
+        if (!r.ok) continue;
+        let txt = await r.text();
+        if (kind === 'json') { try { txt = JSON.parse(txt).contents || ''; } catch (e) { txt = ''; } }
+        const h = parseOfficialHash(txt);
+        if (h) return h;
+      } catch (e) { /* try next */ }
+    }
+    return null;
+  }
+
   async function loadDatabaseOnline(opts, onProgress) {
     opts = opts || {};
     const prog = (done, total, text) => { if (onProgress) onProgress(done, total, text); };
@@ -270,20 +291,8 @@
       if (serverMode) off = await tryJson('/api/editor/official');
       if (!off) off = await tryJson('./official.json?t=' + Date.now());
       if (!off) {
-        // 浏览器直连 florr.io 首页没有 CORS，退回公开 CORS 代理（可能被 Cloudflare 质询，仅作兜底）
-        const proxies = [
-          'https://api.allorigins.win/raw?url=' + encodeURIComponent('https://florr.io/'),
-          'https://corsproxy.io/?url=' + encodeURIComponent('https://florr.io/'),
-          'https://r.jina.ai/https://florr.io/',
-        ];
-        for (const u of proxies) {
-          try {
-            const r = await fetch(u, { cache: 'no-store' });
-            if (!r.ok) continue;
-            const h = parseOfficialHash(await r.text());
-            if (h) { off = { hash: h, maps: CANDIDATE_MAPS.slice(), tsjs: CANDIDATE_TSJS.slice() }; break; }
-          } catch (e) { /* try next */ }
-        }
+        const h = await fetchHashViaProxies();
+        if (h) off = { hash: h, maps: CANDIDATE_MAPS.slice(), tsjs: CANDIDATE_TSJS.slice(), source: 'proxy' };
       }
       if (!off) throw new Error('无法获取 florr 官方版本号（official.json 缺失或网络不可用）');
     }
@@ -314,23 +323,53 @@
     }
 
     // 1) 瓦片库列表（官方多瓦片库：tileset.tsj + 各区域 tsj）
-    const tsjRels = (Array.isArray(off.tsjs) && off.tsjs.length ? off.tsjs : CANDIDATE_TSJS).slice();
+    const fetchTsjList = async (tsjRels) => {
+      let tsjDone = 0;
+      prog(-1, 0, '正在读取官方瓦片库（0 / ' + tsjRels.length + '）…');
+      const parsed = await mapPool(tsjRels, 6, async (rel) => {
+        try {
+          const txt = await fetchText(rel);
+          const tsj = JSON.parse(txt);
+          if (!tsj || !Array.isArray(tsj.tiles)) return null;
+          return { rel, dir: dirOf(rel), tsj };
+        } catch (e) { return null; }
+        finally {
+          tsjDone++;
+          prog(-1, 0, '正在读取官方瓦片库（' + tsjDone + ' / ' + tsjRels.length + '）…');
+        }
+      });
+      return parsed.filter(Boolean);
+    };
+    let tsjRels = (Array.isArray(off.tsjs) && off.tsjs.length ? off.tsjs : CANDIDATE_TSJS).slice();
     if (!tsjRels.includes('static/tiles/tileset.tsj')) tsjRels.unshift('static/tiles/tileset.tsj');
-    let tsjDone = 0;
-    prog(-1, 0, '正在读取官方瓦片库（0 / ' + tsjRels.length + '）…');
-    const tsjParsed = await mapPool(tsjRels, 6, async (rel) => {
-      try {
-        const txt = await fetchText(rel);
-        const tsj = JSON.parse(txt);
-        if (!tsj || !Array.isArray(tsj.tiles)) return null;
-        return { rel, dir: dirOf(rel), tsj };
-      } catch (e) { return null; }
-      finally {
-        tsjDone++;
-        prog(-1, 0, '正在读取官方瓦片库（' + tsjDone + ' / ' + tsjRels.length + '）…');
+    let tilesetsList = await fetchTsjList(tsjRels);
+    if (!tilesetsList.length && off.source !== 'proxy') {
+      // 同源 official.json 里的版本号可能过期（官方更新后旧快照被删）：尝试用代理现抓一个最新版本号重试
+      prog(-1, 0, '官方版本号可能已更新，正在重试…');
+      const fresh = await fetchHashViaProxies();
+      if (fresh && fresh !== hash) {
+        const base2 = 'https://static.florr.io/' + fresh + '/';
+        const rels2 = CANDIDATE_TSJS.slice();
+        let done2 = 0;
+        const parsed2 = await mapPool(rels2, 6, async (rel) => {
+          try {
+            const r = await fetch(base2 + rel, { cache: 'force-cache' });
+            if (!r.ok) return null;
+            const tsj = await r.json();
+            if (!tsj || !Array.isArray(tsj.tiles)) return null;
+            return { rel, dir: dirOf(rel), tsj };
+          } catch (e) { return null; }
+          finally { done2++; prog(-1, 0, '正在读取官方瓦片库（' + done2 + ' / ' + rels2.length + '）…'); }
+        });
+        const list2 = parsed2.filter(Boolean);
+        if (list2.length) {
+          // 重写 base / hash 供后续图片与地图读取
+          return loadDatabaseOnline(Object.assign({}, opts, {
+            official: { hash: fresh, base: base2, maps: off.maps, tsjs: rels2, updated: '', source: 'proxy' },
+          }), onProgress);
+        }
       }
-    });
-    const tilesetsList = tsjParsed.filter(Boolean);
+    }
     if (!tilesetsList.length) throw new Error('官方瓦片库读取失败（static.florr.io 无法访问或版本号过期）');
     const primary = tilesetsList.find((t) => t.rel === 'static/tiles/tileset.tsj') || tilesetsList[0];
 

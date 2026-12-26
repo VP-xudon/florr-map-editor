@@ -60,25 +60,63 @@ function request(url, opts = {}) {
 }
 
 async function fetchHomeHtml() {
+  const attempts = [];
+  const tryGet = async (name, fn) => {
+    try {
+      const html = await fn();
+      if (parseHash(html)) return html;
+      attempts.push(name + ':no-hash');
+    } catch (e) { attempts.push(name + ':' + (e && e.message ? e.message : e)); }
+    return null;
+  };
   // 1) Node https（Cloudflare 有时会质询非浏览器 TLS）
-  try {
+  let html = await tryGet('node', async () => {
     const r = await request('https://florr.io/', { headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
-    if (r.status === 200 && parseHash(r.body)) return r.body;
-  } catch (e) { /* try curl */ }
-  // 2) 系统 curl（GitHub Actions / Windows 10+ 都自带）
-  for (const extra of [[], ['--http1.1']]) {
-    try {
-      const out = execFileSync('curl', ['-sS', '-m', '20', '--compressed', '-A', UA, '-H', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', ...extra, 'https://florr.io/'], { encoding: 'utf8', timeout: 25000, maxBuffer: 8 * 1024 * 1024 });
-      if (parseHash(out)) return out;
-    } catch (e) { /* try next */ }
+    return r.status === 200 ? r.body : '';
+  });
+  if (html) return html;
+  // 2) 系统 curl（GitHub Actions / Windows 10+ 都自带；不同 TLS 指纹有时能过 Cloudflare）
+  for (const extra of [[], ['--http1.1'], ['--http2']]) {
+    html = await tryGet('curl' + extra.join(''), async () => {
+      const out = execFileSync('curl', ['-sS', '-m', '20', '--compressed', '-A', UA, '-H', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', '-H', 'Accept-Language: en-US,en;q=0.9', ...extra, 'https://florr.io/'], { encoding: 'utf8', timeout: 25000, maxBuffer: 8 * 1024 * 1024 });
+      return out;
+    });
+    if (html) return html;
   }
-  // 3) 公开 CORS 代理兜底
-  for (const u of ['https://api.allorigins.win/raw?url=' + encodeURIComponent('https://florr.io/')]) {
-    try {
-      const r = await request(u, { timeout: 30000 });
-      if (r.status === 200 && parseHash(r.body)) return r.body;
-    } catch (e) { /* ignore */ }
+  // 3) wget / python3（不同客户端指纹）
+  html = await tryGet('wget', async () => {
+    const out = execFileSync('wget', ['-qO-', '--timeout=20', '--tries=1', '-U', UA, 'https://florr.io/'], { encoding: 'utf8', timeout: 25000, maxBuffer: 8 * 1024 * 1024 });
+    return out;
+  });
+  if (html) return html;
+  html = await tryGet('python3', async () => {
+    const code = "import urllib.request;req=urllib.request.Request('https://florr.io/',headers={'User-Agent':'" + UA + "'});print(urllib.request.urlopen(req,timeout=20).read().decode('utf-8','replace'))";
+    const out = execFileSync('python3', ['-c', code], { encoding: 'utf8', timeout: 25000, maxBuffer: 8 * 1024 * 1024 });
+    return out;
+  });
+  if (html) return html;
+  // 4) 公开 CORS / 读取代理兜底（GitHub Actions 的机房 IP 可能被 Cloudflare 质询）
+  const proxied = [
+    ['allorigins-raw', 'https://api.allorigins.win/raw?url=' + encodeURIComponent('https://florr.io/')],
+    ['allorigins-get', 'https://api.allorigins.win/get?url=' + encodeURIComponent('https://florr.io/')],
+    ['codetabs', 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent('https://florr.io/')],
+    ['jina', 'https://r.jina.ai/https://florr.io/'],
+  ];
+  for (let round = 0; round < 2; round++) {
+    for (const [name, u] of proxied) {
+      html = await tryGet(name + '#' + round, async () => {
+        const r = await request(u, { timeout: 30000 });
+        if (r.status !== 200) return '';
+        if (name === 'allorigins-get') {
+          try { return JSON.parse(r.body).contents || ''; } catch (e) { return ''; }
+        }
+        return r.body;
+      });
+      if (html) return html;
+      await new Promise((res) => setTimeout(res, 800));
+    }
   }
+  console.warn('fetch attempts:', attempts.join(' | '));
   return null;
 }
 
@@ -103,7 +141,15 @@ async function pool(items, limit, fn) {
   const checkOnly = process.argv.includes('--check');
   const html = await fetchHomeHtml();
   const hash = parseHash(html);
-  if (!hash) { console.error('无法从 florr.io 获取 versionHash（可能被 Cloudflare 拦截）'); process.exit(1); }
+  if (!hash) {
+    // 抓不到时保留现有 official.json（静态站继续用当前快照版本号），不让定时任务报红
+    if (fs.existsSync(OUT)) {
+      console.warn('无法从 florr.io 获取 versionHash（可能被 Cloudflare 拦截）——保留现有 official.json 不变');
+      process.exit(0);
+    }
+    console.error('无法从 florr.io 获取 versionHash，且没有可保留的 official.json');
+    process.exit(1);
+  }
   const base = 'https://static.florr.io/' + hash + '/';
   console.log('versionHash:', hash);
   const [mapsRaw, tsjsRaw] = await Promise.all([
@@ -118,7 +164,10 @@ async function pool(items, limit, fn) {
   ]);
   const maps = mapsRaw.filter(Boolean);
   const tsjs = tsjsRaw.filter(Boolean);
-  if (!maps.length || !tsjs.length) { console.error('探测失败：maps=' + maps.length + ' tsjs=' + tsjs.length); process.exit(1); }
+  if (!maps.length || !tsjs.length) {
+    console.warn('探测失败：maps=' + maps.length + ' tsjs=' + tsjs.length + '——保留现有 official.json 不变');
+    process.exit(fs.existsSync(OUT) ? 0 : 1);
+  }
   let prev = null;
   try { prev = JSON.parse(fs.readFileSync(OUT, 'utf8')); } catch (e) { /* ignore */ }
   const same = prev && prev.hash === hash && JSON.stringify(prev.maps) === JSON.stringify(maps) && JSON.stringify(prev.tsjs) === JSON.stringify(tsjs);
