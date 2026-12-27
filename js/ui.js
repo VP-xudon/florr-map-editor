@@ -63,6 +63,7 @@
       browseOverlay: $('browseOverlay'), browsePath: $('browsePath'), browseList: $('browseList'),
       smartOverlay: $('smartOverlay'), smartMat: $('smartMat'), smartPreset: $('smartPreset'),
       decoOverlay: $('decoOverlay'), decoSearch: $('decoSearch'), decoAll: $('decoAll'), decoGrid: $('decoGrid'), decoCount: $('decoCount'),
+      smartDecoOverlay: $('smartDecoOverlay'), smartDecoInfo: $('smartDecoInfo'), smartDecoList: $('smartDecoList'),
     };
 
     // 顶栏
@@ -147,6 +148,17 @@
       const b = e.target.closest('button[data-uid]'); if (!b) return;
       const tile = app.db && app.db.tilesById.get(parseInt(b.dataset.uid, 10));
       if (tile) UI._pickDeco(tile);
+    });
+
+    // 智能添加花叶装饰
+    $('smartDecoCancel').addEventListener('click', () => els.smartDecoOverlay.classList.add('hidden'));
+    els.smartDecoOverlay.addEventListener('mousedown', (e) => { if (e.target === els.smartDecoOverlay) els.smartDecoOverlay.classList.add('hidden'); });
+    $('smartDecoGo').addEventListener('click', () => {
+      const factor = parseFloat($('smartDecoFactor').value) || 1;
+      const skipExisting = $('smartDecoSkip').checked;
+      const randomStyle = $('smartDecoStyle').checked;
+      els.smartDecoOverlay.classList.add('hidden');
+      app.smartAddDecorations({ factor, skipExisting, randomStyle });
     });
 
     // 启动页
@@ -387,6 +399,41 @@
       return;
     }
     app.startDecoPlace(tile);
+  };
+
+  // ---- 智能添加花叶装饰弹窗 ----
+  UI.showSmartDecoModal = function () {
+    if (!app.doc || !app.db) { UI.toast('先打开或新建一张地图', 'err'); return; }
+    const pv = app.smartDecoPreview();
+    els.smartDecoInfo.innerHTML = '';
+    els.smartDecoList.innerHTML = '';
+    const learned = pv && pv.learned;
+    if (!learned || !learned.materials) {
+      els.smartDecoInfo.appendChild(h('div', { class: 'info-line sd-warn' }, '还没有装饰对应数据：请先载入包含官方地图的素材（如本项目的 assets 文件夹），或等在线素材库后台分析完成。'));
+      $('smartDecoGo').disabled = true;
+    } else {
+      els.smartDecoInfo.appendChild(h('div', { class: 'info-line' },
+        '已从 ' + learned.maps + ' 张已有地图总结：', h('b', null, learned.materials + ' 种地形材质'),
+        ' / ', h('b', null, learned.tiles + ' 个装饰瓦片'), ' · 当前地图：',
+        h('b', null, pv.hasMap ? '同名地图专属对应' : '通用对应（按材质）')));
+      const rows = pv.rows || [];
+      if (!rows.length) {
+        els.smartDecoInfo.appendChild(h('div', { class: 'info-line sd-warn' }, '当前地图没有可匹配的材质（已总结的材质与当前地图地形不重合）。'));
+      } else {
+        let totalCells = 0, expect = 0;
+        for (const r of rows) { totalCells += r.cells; expect += r.cells * r.density; }
+        els.smartDecoInfo.appendChild(h('div', { class: 'info-line' },
+          '可添加格数 ', h('b', null, String(totalCells)), ' · 预计约 ', h('b', null, String(Math.round(expect))), ' 个装饰（密度 ×1 时）'));
+        for (const r of rows) {
+          els.smartDecoList.appendChild(h('div', { class: 'sd-row' },
+            h('span', { class: 'sd-mat' }, r.label + ' (' + r.mat + ')'),
+            h('span', { class: 'sd-meta' }, r.cells + ' 格 · ' + r.density.toFixed(2) + ' 个/格'),
+            h('span', { class: 'sd-tiles' }, r.top.join('、') + (r.total > r.top.length ? ' …' : ''))));
+        }
+      }
+      $('smartDecoGo').disabled = !rows.length;
+    }
+    els.smartDecoOverlay.classList.remove('hidden');
   };
 
   // ---- 智能生成区弹窗 ----

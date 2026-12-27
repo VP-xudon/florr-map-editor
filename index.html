@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@400;500;700&display=swap" />
-  <link rel="stylesheet" href="css/editor.css?v=2" />
+  <link rel="stylesheet" href="css/editor.css?v=3" />
 </head>
 <body>
 <div id="app">
@@ -113,6 +113,7 @@
           <button class="btn add" data-add="generic" title="通用对象（自由类型 + 属性）"><b>＋</b><span>通用对象</span></button>
           <button class="btn add" data-add="img" title="装饰图块（gid 瓦片对象，当前材质代表瓦片）"><b>▣</b><span>装饰图块</span></button>
           <button class="btn add" data-add="deco" title="花叶装饰：从官方新版瓦片库的全部装饰瓦片（花 / 叶 / 草丛 / 石头…）里挑选，在地图上点击放置 gid 瓦片对象，可旋转 / 缩放 / 更换"><b>❀</b><span>花叶装饰</span></button>
+          <button class="btn add" data-add="smartDeco" title="智能添加花叶装饰：根据已载入地图总结的「地形材质 → 装饰瓦片」对应关系，点一次自动全图按材质随机撒花叶装饰（可调密度，可 Ctrl+Z 撤销）"><b>✿</b><span>智能花叶</span></button>
         </div>
       </div>
       <div id="inspector" class="inspector"></div>
@@ -263,6 +264,32 @@
   </div>
 </div>
 
+<!-- 智能添加花叶装饰 -->
+<div id="smartDecoOverlay" class="overlay hidden">
+  <div class="ask-card smart-deco-card">
+    <div class="ask-title">智能添加花叶装饰（全图按地形随机撒）</div>
+    <div class="ask-desc">根据已载入素材里的官方地图自动总结「地形材质 → 装饰瓦片」对应关系（花 / 叶 / 草丛 / 石头…，含官方常用的旋转与缩放风格），给当前地图每个格子按最上层地形材质随机添加装饰；新装饰放进 <code>decorations</code> 对象层，一次 Ctrl+Z 可整体撤销。</div>
+    <div id="smartDecoInfo" class="smart-deco-info"></div>
+    <div id="smartDecoList" class="smart-deco-list"></div>
+    <div class="smart-deco-opts">
+      <label>密度倍率
+        <select id="smartDecoFactor" class="input">
+          <option value="0.5">0.5× · 稀疏</option>
+          <option value="1" selected>1× · 官方地图平均密度</option>
+          <option value="1.5">1.5× · 较密</option>
+          <option value="2">2× · 茂密</option>
+        </select>
+      </label>
+      <label class="chk"><input type="checkbox" id="smartDecoSkip" checked><span>跳过已有装饰的格子</span></label>
+      <label class="chk"><input type="checkbox" id="smartDecoStyle" checked><span>随机旋转 / 缩放 / 翻转（按官方风格）</span></label>
+    </div>
+    <div class="ask-btns">
+      <button class="btn" id="smartDecoCancel">取消</button>
+      <button class="btn primary" id="smartDecoGo">开始全图添加</button>
+    </div>
+  </div>
+</div>
+
 <!-- 花叶装饰选择器 -->
 <div id="decoOverlay" class="overlay hidden">
   <div class="ask-card deco-card">
@@ -314,7 +341,7 @@
 <script src="js/doc.js?v=1"></script>
 <script src="js/collision.js?v=1"></script>
 <script src="js/render.js?v=2"></script>
-<script src="js/ui.js?v=2"></script>
-<script src="js/app.js?v=2"></script>
+<script src="js/ui.js?v=3"></script>
+<script src="js/app.js?v=3"></script>
 </body>
 </html>

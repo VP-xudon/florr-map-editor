@@ -149,6 +149,8 @@
         species: new Map(), speciesList: [], spawnPresets: [], spawnPresetMap: new Map(),
         warpMaps: new Map(), warpPoints: new Map(), checkpointLevels: new Map(),
         registryMobs: db.registryMobs || [],
+        // 装饰对应关系（从已载入地图总结）：地形材质 -> 装饰瓦片 + 官方旋转/缩放风格
+        deco: { byMat: new Map(), byMap: new Map(), styles: new Map(), globalCells: new Map() },
       };
     },
     quickMeta(db) { return this._finishMeta(this._newMeta(db)); },
@@ -179,7 +181,137 @@
       meta.mapPropNames = [...meta.mapPropVals.keys()];
       meta.layerPropNames = [...meta.layerPropVals.keys()];
       meta.objPropNames = (type) => { const m = meta.objPropVals.get(type); return m ? [...m.keys()] : []; };
+      meta.deco = this._finishDecoMeta(meta.deco, this.db);
       return meta;
+    },
+    // 把原始统计转成可用的装饰映射：byMat / byMap / styles + 每个材质的平均密度（装饰数 / 该材质格数）
+    _finishDecoMeta(raw, db) {
+      if (!raw || !db) return null;
+      const globalCells = raw.globalCells || new Map();
+      const convMats = (mats, cells) => {
+        const out = {};
+        if (!mats) return out;
+        for (const [mat, um] of mats) {
+          let fullTotal = 0;
+          const list = [];
+          for (const [uid, n] of um) {
+            const t = db.tilesById.get(uid);
+            if (!t) continue;
+            fullTotal += n;
+            list.push({ uid, name: t.name, tsjRel: t.tsjRel, weight: n });
+          }
+          if (!list.length) continue;
+          list.sort((a, b) => b.weight - a.weight);
+          const tiles = list.slice(0, 40);
+          const cellN = cells && cells.get ? (cells.get(mat) || 0) : 0;
+          const density = cellN > 0 ? Math.min(2, fullTotal / cellN) : 0.15;
+          out[mat] = { mat, tiles, total: fullTotal, cells: cellN, density };
+        }
+        return out;
+      };
+      const byMat = convMats(raw.byMat, globalCells);
+      const byMap = {};
+      for (const [name, entry] of raw.byMap || []) {
+        const mats = convMats(entry.mats, entry.cells);
+        if (Object.keys(mats).length) byMap[name] = { mats };
+      }
+      const styles = {};
+      for (const [uid, st] of raw.styles || []) {
+        if (!st || !st.rots || !st.rots.length) continue;
+        styles[uid] = { rots: st.rots.slice(), scales: st.scales.slice() };
+      }
+      return {
+        byMat, byMap, styles,
+        materials: Object.keys(byMat).length,
+        maps: Object.keys(byMap).length,
+        tileCount: Object.keys(styles).length,
+      };
+    },
+    // 从一张已有地图里统计「格子最上层地形材质 → 装饰瓦片」对应关系 + 旋转/缩放样本
+    async _extractDecoMeta(tmj, m, meta) {
+      const db = this.db, deco = meta.deco;
+      if (!db || !tmj || !Array.isArray(tmj.layers)) return;
+      const refs = [];
+      for (const ref of tmj.tilesets || []) {
+        const rel = db.tilesetRelFor({ path: m.rel }, ref.source);
+        const set = db.tilesets.get(rel);
+        if (set) refs.push({ firstgid: ref.firstgid || 1, set });
+      }
+      if (!refs.length) return;
+      refs.sort((a, b) => b.firstgid - a.firstgid);
+      const gidCache = new Map();
+      const recOf = (raw) => {
+        const gid = raw & 0x0fffffff;
+        if (!gid) return null;
+        if (gidCache.has(gid)) return gidCache.get(gid);
+        let rec = null;
+        for (const r of refs) if (gid >= r.firstgid) { rec = r.set.tilesById.get(gid - r.firstgid) || null; break; }
+        gidCache.set(gid, rec);
+        return rec;
+      };
+      const decos = [];
+      for (const l of tmj.layers) {
+        if (l.type !== 'objectgroup' || l.visible === false) continue;
+        for (const o of l.objects || []) {
+          if (!o.gid || o.visible === false) continue;
+          const rec = recOf(o.gid);
+          if (!rec) continue;
+          const dm = db.materials.get(rec.material);
+          if (!dm || !dm.hidden) continue; // 只统计装饰瓦片（入口/地形等可见材质不算）
+          decos.push({ rec, o });
+        }
+      }
+      if (!decos.length) return;
+      const W = tmj.width || 0, H = tmj.height || 0;
+      if (!W || !H) return;
+      // 每格最上层可见瓦片层的材质键（与游戏/编辑器的地形判定同口径）
+      const top = new Array(W * H).fill('');
+      for (const l of tmj.layers) {
+        if (l.type !== 'tilelayer' || l.visible === false || !l.data) continue;
+        let d;
+        try { d = await ME.DOC.decodeLayer(l); } catch (e) { continue; }
+        for (let i = 0; i < top.length; i++) {
+          const raw = d[i];
+          if (!raw) continue;
+          const rec = recOf(raw);
+          if (rec) top[i] = rec.material || '';
+        }
+      }
+      const cellsByMat = new Map();
+      for (const mat of top) if (mat) cellsByMat.set(mat, (cellsByMat.get(mat) || 0) + 1);
+      const tw = tmj.tilewidth || 512, th = tmj.tileheight || 512;
+      const mapName = String(m.rel || '').split('/').pop().replace(/\.tmj$/i, '') || 'map';
+      let mapEntry = deco.byMap.get(mapName);
+      if (!mapEntry) { mapEntry = { mats: new Map(), cells: new Map() }; deco.byMap.set(mapName, mapEntry); }
+      for (const [mat, n] of cellsByMat) {
+        mapEntry.cells.set(mat, (mapEntry.cells.get(mat) || 0) + n);
+        deco.globalCells.set(mat, (deco.globalCells.get(mat) || 0) + n);
+      }
+      const addCount = (map, mat, uid) => {
+        let m2 = map.get(mat);
+        if (!m2) { m2 = new Map(); map.set(mat, m2); }
+        m2.set(uid, (m2.get(uid) || 0) + 1);
+      };
+      for (const { rec, o } of decos) {
+        const rot = o.rotation || 0, rad = rot * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
+        const w = o.width > 0 ? o.width : tw, h = o.height > 0 ? o.height : th;
+        const cx = (o.x || 0) + (w / 2) * c - (-h / 2) * s, cy = (o.y || 0) + (w / 2) * s + (-h / 2) * c;
+        const tx = Math.floor(cx / tw), ty = Math.floor(cy / th);
+        if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+        const mat = top[ty * W + tx];
+        if (!mat) continue;
+        addCount(mapEntry.mats, mat, rec.uid);
+        addCount(deco.byMat, mat, rec.uid);
+        let st = deco.styles.get(rec.uid);
+        if (!st) { st = { rots: [], scales: [], n: 0 }; deco.styles.set(rec.uid, st); }
+        st.n++;
+        const sc = Math.round((w / tw) * 1000) / 1000;
+        if (st.rots.length < 32) { st.rots.push(rot); st.scales.push(sc); }
+        else {
+          const j = (Math.random() * st.n) | 0;
+          if (j < 32) { st.rots[j] = rot; st.scales[j] = sc; }
+        }
+      }
     },
     async extractMeta(opts) {
       const db = this.db;
@@ -245,6 +377,7 @@
             }
           }
         }
+        await this._extractDecoMeta(tmj, m, meta);
       }
       return this._finishMeta(meta);
     },
@@ -585,6 +718,7 @@
     startCreate(kind) {
       if (!this.doc) return;
       if (kind === 'smart') { UI.showSmartModal(); return; }
+      if (kind === 'smartDeco') { UI.showSmartDecoModal(); return; }
       if (kind === 'deco') { UI.showDecoModal(); return; }
       this.state.pendingAdd = kind; this.state.selObj = null; this.state.polyPts = null; this.state.smart = null;
       this.state.tool = kind === 'warp' ? 'create-point' : (kind === 'spawn' ? 'create-poly' : 'create-rect');
@@ -631,6 +765,177 @@
       this.state.selLayerId = layer.id; this.state.selObj = { layerId: layer.id, objId: obj.id };
       this.state.hoverObj = null;
       this.commitAction(); UI.renderAll(); this.requestRender();
+    },
+    // ---------------- 智能添加花叶装饰（全图按地形材质随机撒官方装饰） ----------------
+    // 当前地图每格最上层可见瓦片层的材质键（与 tileProvider 同口径；extraTiles 按实际瓦片材质）
+    _docTopMats() {
+      const doc = this.doc, db = this.db;
+      const W = doc.width, H = doc.height, N = W * H;
+      const top = new Array(N).fill('');
+      for (let i = doc.stack.length - 1; i >= 0; i--) {
+        const l = doc.stack[i];
+        if (l.kind !== 'tile' || l.visible === false || !l.mat) continue;
+        for (let c = 0; c < N; c++) {
+          if (top[c]) continue;
+          let mat = '';
+          if (l.extraTiles && l.extraTiles.has(c)) {
+            const t = db.tileFromGid(l.extraTiles.get(c), doc);
+            mat = t ? t.tile.material : '';
+          } else if (l.grid && l.grid[c]) mat = l.mat;
+          if (mat) top[c] = mat;
+        }
+      }
+      const cellsByMat = new Map();
+      for (const m of top) if (m) cellsByMat.set(m, (cellsByMat.get(m) || 0) + 1);
+      return { top, W, H, cellsByMat };
+    },
+    _decoCell(o, tw, th, W, H) {
+      const rot = (o.rotation || 0) * Math.PI / 180, c = Math.cos(rot), s = Math.sin(rot);
+      const w = o.width || tw, h = o.height || th;
+      const cx = (o.x || 0) + (w / 2) * c - (-h / 2) * s, cy = (o.y || 0) + (w / 2) * s + (-h / 2) * c;
+      const tx = Math.floor(cx / tw), ty = Math.floor(cy / th);
+      if (tx < 0 || ty < 0 || tx >= W || ty >= H) return -1;
+      return ty * W + tx;
+    },
+    // 某材质的装饰映射：优先用「当前地图同名官方地图」总结的专属映射（如 garden 只用 garden_* 装饰），
+    // 否则退回全素材的通用映射（如 spring 这类新图）。
+    _smartDecoEntry(matKey) {
+      const deco = this.meta && this.meta.deco;
+      if (!deco || !this.doc) return null;
+      const mm = deco.byMap && deco.byMap[this.doc.name];
+      const a = mm && mm.mats && mm.mats[matKey];
+      if (a && a.tiles && a.tiles.length) return a;
+      const b = deco.byMat && deco.byMat[matKey];
+      if (b && b.tiles && b.tiles.length) return b;
+      return null;
+    },
+    smartDecoPreview() {
+      const doc = this.doc, db = this.db;
+      if (!doc || !db) return null;
+      const deco = this.meta && this.meta.deco;
+      const { cellsByMat } = this._docTopMats();
+      const rows = [];
+      for (const [mat, cells] of cellsByMat) {
+        const e = this._smartDecoEntry(mat);
+        if (!e) continue;
+        const m = db.materials.get(mat);
+        rows.push({
+          mat, label: (m && m.label) || mat, cells,
+          density: e.density, total: e.total,
+          top: e.tiles.slice(0, 6).map((t) => t.name),
+        });
+      }
+      rows.sort((a, b) => b.cells - a.cells);
+      return {
+        rows,
+        learned: deco ? { materials: deco.materials, tiles: deco.tileCount, maps: deco.maps } : null,
+        hasMap: !!(deco && deco.byMap && deco.byMap[doc.name]),
+      };
+    },
+    smartAddDecorations(opts) {
+      const doc = this.doc, db = this.db;
+      if (!doc || !db) return { added: 0 };
+      const deco = this.meta && this.meta.deco;
+      if (!deco || !deco.materials) { UI.toast('还没有装饰对应数据：请先载入包含官方地图的素材', 'err'); return { added: 0 }; }
+      const factor = Math.max(0.05, Math.min(5, parseFloat(opts && opts.factor) || 1));
+      const skipExisting = !(opts && opts.skipExisting === false);
+      const randomStyle = !(opts && opts.randomStyle === false);
+      const tw = doc.tilewidth || 512, th = doc.tileheight || 512;
+      const { top, W, H } = this._docTopMats();
+      const exist = new Uint16Array(W * H);
+      for (const l of doc.stack) {
+        if (l.kind !== 'object' || l.visible === false) continue;
+        for (const o of l.objects || []) {
+          if (!o.gid || o.visible === false) continue;
+          const c = this._decoCell(o, tw, th, W, H);
+          if (c >= 0) exist[c]++;
+        }
+      }
+      const entryCache = new Map();
+      const entryFor = (mat) => {
+        if (entryCache.has(mat)) return entryCache.get(mat);
+        const src = this._smartDecoEntry(mat);
+        let e = null;
+        if (src && src.tiles && src.tiles.length) {
+          let sum = 0;
+          const cum = [];
+          for (const t of src.tiles) { sum += t.weight || 1; cum.push(sum); }
+          e = { tiles: src.tiles, cum, total: sum, density: src.density > 0 ? src.density : 0.15 };
+        }
+        entryCache.set(mat, e);
+        return e;
+      };
+      const placements = [];
+      const MAX_ADD = 12000;
+      for (let ty = 0; ty < H && placements.length < MAX_ADD; ty++) {
+        for (let tx = 0; tx < W && placements.length < MAX_ADD; tx++) {
+          const c = ty * W + tx;
+          if (skipExisting && exist[c] > 0) continue;
+          const mat = top[c];
+          if (!mat) continue;
+          const e = entryFor(mat);
+          if (!e) continue;
+          const lambda = Math.max(0, Math.min(3, e.density * factor));
+          if (!(lambda > 0)) continue;
+          // Poisson 采样：平均每格 lambda 个，和官方地图的疏密分布一致（多数格 0 个，少量 1~2 个）
+          let count = 0;
+          const L = Math.exp(-lambda);
+          let p = 1;
+          do { count++; p *= Math.random(); } while (p > L);
+          count--;
+          if (count <= 0) continue;
+          for (let k = 0; k < count && placements.length < MAX_ADD; k++) {
+            const r = Math.random() * e.total;
+            let idx = 0;
+            while (idx < e.cum.length - 1 && r > e.cum[idx]) idx++;
+            const item = e.tiles[idx];
+            const tile = db.tilesById.get(item.uid);
+            if (!tile) continue;
+            const st = deco.styles && deco.styles[tile.uid];
+            let rot = 0, scale = 1;
+            if (randomStyle && st) {
+              if (st.rots && st.rots.length) rot = st.rots[(Math.random() * st.rots.length) | 0];
+              if (st.scales && st.scales.length) scale = st.scales[(Math.random() * st.scales.length) | 0];
+            }
+            if (randomStyle) {
+              rot = Math.round((rot + (Math.random() * 4 - 2)) * 1000) / 1000;
+              scale = Math.max(0.25, Math.min(4, scale + (Math.random() * 0.04 - 0.02)));
+            }
+            const w = tw * scale, h = th * scale;
+            // 先随机取图像中心落在格内，再反算左下角锚点（Tiled 瓦片对象锚点）
+            const cx = tx * tw + (0.12 + Math.random() * 0.76) * tw;
+            const cy = ty * th + (0.12 + Math.random() * 0.76) * th;
+            const rr = rot * Math.PI / 180, cs = Math.cos(rr), sn = Math.sin(rr);
+            const ax = cx - ((w / 2) * cs - (-h / 2) * sn);
+            const ay = cy - ((w / 2) * sn + (-h / 2) * cs);
+            placements.push({
+              tile, rot, w, h, ax, ay,
+              flip: randomStyle && Math.random() < 0.25, // 25% 随机水平翻转
+            });
+          }
+        }
+      }
+      if (!placements.length) {
+        UI.toast('没有可添加的格子（可能都已存在装饰，或当前地图材质没有对应装饰）', 'err');
+        return { added: 0 };
+      }
+      this.beginAction();
+      const layer = this.ensureObjectLayer('decorations');
+      for (const pl of placements) {
+        const entry = db.ensureTilesetEntry(doc, pl.tile.tsjRel);
+        let gid = ((entry.firstgid + pl.tile.id) >>> 0);
+        if (pl.flip) gid = (gid | 0x80000000) >>> 0;
+        layer.objects.push({
+          gid, id: doc.nextObjectId++, name: '', rotation: pl.rot, type: '', visible: true,
+          width: Math.round(pl.w * 100) / 100, height: Math.round(pl.h * 100) / 100,
+          x: Math.round(pl.ax * 100) / 100, y: Math.round(pl.ay * 100) / 100,
+        });
+      }
+      this._rev++; doc.dirty = true;
+      this.commitAction();
+      UI.renderAll(); this.requestRender();
+      UI.toast('已智能添加 ' + placements.length + ' 个花叶装饰（密度 ×' + factor + '，Ctrl+Z 可撤销）', 'ok');
+      return { added: placements.length };
     },
     cancelCreate() { this.state.pendingAdd = null; this.state.polyPts = null; this.state.smart = null; if (String(this.state.tool).startsWith('create-')) this.state.tool = 'select'; UI.renderAll(); this.requestRender(); },
     // 智能生成区：选好「可站立材质种类」与「生成区预设」后进入矩形框选
