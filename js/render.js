@@ -248,24 +248,40 @@
     const doc = app.doc, db = app.db, zoom = view.zoom;
     const col = colorsFor(obj);
     const showLabel = app.state.showLabels && (doc.tilewidth * zoom >= 10 || selected || hover);
-    // 图块对象（img 对象层的 gid 对象）：直接按瓦片贴图画
+    // 图块对象（objectgroup 里带 gid 的瓦片对象：花 / 叶 / 装饰）：
+    // Tiled 瓦片对象几何 —— (x,y) 是左下角锚点，rotation 绕锚点顺时针，width/height 是缩放后尺寸
     if (obj.gid) {
       const t = db.tileFromGid(obj.gid, doc);
-      const sx = (obj.x - view.x) * zoom, sy = (obj.y - view.y) * zoom;
+      const ax = (obj.x - view.x) * zoom, ay = (obj.y - view.y) * zoom;
       const w = (obj.width || 0) * zoom, h = (obj.height || 0) * zoom;
       if (t && w > 0.5 && h > 0.5) {
         c.save();
+        c.translate(ax, ay);
         const rot = (obj.rotation || 0) * Math.PI / 180;
-        if (rot) { c.translate(sx + w / 2, sy + h / 2); c.rotate(rot); c.translate(-sx - w / 2, -sy - h / 2); }
+        if (rot) c.rotate(rot);
+        // 未旋转时图像占局部坐标 x∈[0,w], y∈[-h,0]
         if (app.state.mode === 'collision') {
           // 装饰图块（gid 对象）不参与碰撞：未选中时不画，避免官方新地图上千个装饰对象把碰撞视图刷满虚线框
           if (selected) {
             c.strokeStyle = '#ffffff'; c.lineWidth = 2; c.setLineDash([5, 4]);
-            c.strokeRect(sx, sy, w, h); c.setLineDash([]);
+            c.strokeRect(0, -h, w, h); c.setLineDash([]);
           }
         } else {
-          if (app.state.showObjects && (selected || hover)) { c.strokeStyle = selected ? '#ffffff' : '#ffd24a'; c.lineWidth = 2; c.strokeRect(sx, sy, w, h); }
-          drawTile(c, db, t.tile.uid, t.flags, sx, sy, Math.max(w, h));
+          if (app.state.showObjects && (selected || hover)) { c.strokeStyle = selected ? '#ffffff' : '#ffd24a'; c.lineWidth = 2; c.strokeRect(0, -h, w, h); }
+          const tile = db.tilesById.get(t.tile.uid);
+          if (tile && tile.img) {
+            c.save();
+            c.translate(0, -h);
+            const f = t.flags || 0;
+            if (f) {
+              // 与 Tiled 翻转位同序：D 交换对角，H 水平，V 垂直
+              if (f & 4) c.transform(0, 1, 1, 0, 0, 0);
+              if (f & 1) c.transform(-1, 0, 0, 1, w, 0);
+              if (f & 2) c.transform(1, 0, 0, -1, 0, h);
+            }
+            c.drawImage(tile.img, 0, 0, w, h);
+            c.restore();
+          }
         }
         c.restore();
       }
@@ -320,6 +336,20 @@
     const zoom = view.zoom;
     if (obj.polygon && obj.polygon.length) {
       return obj.polygon.map((p) => ({ x: (obj.x + p.x - view.x) * zoom, y: (obj.y + p.y - view.y) * zoom }));
+    }
+    if (obj.gid) {
+      // Tiled 瓦片对象：锚点在左下角，四个角随 rotation 绕锚点旋转
+      const w = obj.width || 0, h = obj.height || 0;
+      const rot = (obj.rotation || 0) * Math.PI / 180;
+      const c = Math.cos(rot), s = Math.sin(rot);
+      const ax = (obj.x - view.x) * zoom, ay = (obj.y - view.y) * zoom;
+      const pt = (lx, ly) => ({ x: ax + lx * c - ly * s, y: ay + lx * s + ly * c });
+      return [
+        Object.assign(pt(0, 0), { corner: 'sw' }),
+        Object.assign(pt(w, 0), { corner: 'se' }),
+        Object.assign(pt(w, -h), { corner: 'ne' }),
+        Object.assign(pt(0, -h), { corner: 'nw' }),
+      ];
     }
     if (obj.point || (obj.type === 'warp' && !obj.width && !obj.height)) return [];
     const sx = (obj.x - view.x) * zoom, sy = (obj.y - view.y) * zoom;
@@ -587,6 +617,24 @@
       }
     } else if (st.tool === 'create-point') {
       const tx = Math.floor(cur.x / tw), ty = Math.floor(cur.y / th);
+      if (st.pendingAdd === 'deco' && st.decoTile) {
+        // 放置装饰：在光标处预览当前装饰瓦片（吸附时锚点对齐格点，Alt 自由）
+        const tile = app.db && app.db.tilesById.get(st.decoTile.uid);
+        const sn = st.snap;
+        const ax = sn ? Math.round(cur.x / tw) * tw : Math.round(cur.x);
+        const ay = sn ? Math.round(cur.y / th) * th : Math.round(cur.y);
+        const sx = (ax - view.x) * zoom, sy = (ay - view.y) * zoom;
+        const w = tw * zoom, h = th * zoom;
+        ctx.save();
+        ctx.globalAlpha = 0.55;
+        if (tile && tile.img) ctx.drawImage(tile.img, sx, sy - h, w, h);
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 2; ctx.strokeStyle = accent; ctx.setLineDash([5, 4]);
+        ctx.strokeRect(sx + 0.5, sy - h + 0.5, w - 1, h - 1);
+        ctx.setLineDash([]);
+        ctx.restore();
+        return;
+      }
       const cx = ((tx + 0.5) * tw - view.x) * zoom, cy = ((ty + 0.5) * th - view.y) * zoom;
       ctx.beginPath(); ctx.arc(cx, cy, 9, 0, Math.PI * 2);
       ctx.lineWidth = 2; ctx.strokeStyle = accent; ctx.stroke();

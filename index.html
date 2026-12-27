@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@400;500;700&display=swap" />
-  <link rel="stylesheet" href="css/editor.css?v=1" />
+  <link rel="stylesheet" href="css/editor.css?v=2" />
 </head>
 <body>
 <div id="app">
@@ -111,7 +111,8 @@
           <button class="btn add" data-add="warp" title="传送门（warp 点）"><b>◎</b><span>传送门</span></button>
           <button class="btn add" data-add="shortcut" title="密道矩形（shortcut 对象）"><b>◈</b><span>密道矩形</span></button>
           <button class="btn add" data-add="generic" title="通用对象（自由类型 + 属性）"><b>＋</b><span>通用对象</span></button>
-          <button class="btn add" data-add="img" title="装饰图块（gid 瓦片对象）"><b>▣</b><span>装饰图块</span></button>
+          <button class="btn add" data-add="img" title="装饰图块（gid 瓦片对象，当前材质代表瓦片）"><b>▣</b><span>装饰图块</span></button>
+          <button class="btn add" data-add="deco" title="花叶装饰：从官方新版瓦片库的全部装饰瓦片（花 / 叶 / 草丛 / 石头…）里挑选，在地图上点击放置 gid 瓦片对象，可旋转 / 缩放 / 更换"><b>❀</b><span>花叶装饰</span></button>
         </div>
       </div>
       <div id="inspector" class="inspector"></div>
@@ -262,6 +263,23 @@
   </div>
 </div>
 
+<!-- 花叶装饰选择器 -->
+<div id="decoOverlay" class="overlay hidden">
+  <div class="ask-card deco-card">
+    <div class="ask-title">花叶装饰（选择装饰瓦片）</div>
+    <div class="ask-desc">从已载入素材的全部瓦片里挑花、叶、草丛、石头等装饰；选好后在地图上<b>点击放置</b>（Tiled 瓦片对象：左下角锚点，可连续点击，Alt 不吸附网格，Esc 结束）。选中已有装饰后可在右侧检查器改旋转 / 缩放 / 更换图块。</div>
+    <div class="deco-bar">
+      <input id="decoSearch" class="input" placeholder="搜索瓦片名 / 材质 / 瓦片库，例如 garden_clover、flower、leaf…" spellcheck="false" autocomplete="off">
+      <label class="chk"><input type="checkbox" id="decoAll"><span>显示全部瓦片（含地形 / 旧瓦片）</span></label>
+      <span class="deco-count" id="decoCount"></span>
+    </div>
+    <div id="decoGrid" class="deco-grid"></div>
+    <div class="ask-btns">
+      <button class="btn" id="decoClose">关闭</button>
+    </div>
+  </div>
+</div>
+
 <!-- 智能生成区 -->
 <div id="smartOverlay" class="overlay hidden">
   <div class="ask-card">
@@ -295,8 +313,8 @@
 <script src="js/db.js?v=1"></script>
 <script src="js/doc.js?v=1"></script>
 <script src="js/collision.js?v=1"></script>
-<script src="js/render.js?v=1"></script>
-<script src="js/ui.js?v=1"></script>
-<script src="js/app.js?v=1"></script>
+<script src="js/render.js?v=2"></script>
+<script src="js/ui.js?v=2"></script>
+<script src="js/app.js?v=2"></script>
 </body>
 </html>

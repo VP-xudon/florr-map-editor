@@ -16,7 +16,7 @@
       mode: 'visual', showGrid: true, showObjects: true, showLabels: true, snap: true,
       tool: 'brush', brushSize: 1, variantSel: 'rand',
       selLayerId: null, lastTileLayerId: null, selObj: null, hoverObj: null,
-      pendingAdd: null, spaceDown: false, polyPts: null, smart: null,
+      pendingAdd: null, spaceDown: false, polyPts: null, smart: null, decoTile: null,
     },
     undoStack: [], redoStack: [], _pending: null, _rev: 0, _dirtyRender: true,
 
@@ -282,7 +282,7 @@
     },
     setDocless() {
       this.doc = null; this.undoStack = []; this.redoStack = []; this._pending = null; this.drag = null; this.cursor = null;
-      this.state.selLayerId = null; this.state.lastTileLayerId = null; this.state.selObj = null; this.state.hoverObj = null; this.state.pendingAdd = null; this.state.polyPts = null; this.state.smart = null;
+      this.state.selLayerId = null; this.state.lastTileLayerId = null; this.state.selObj = null; this.state.hoverObj = null; this.state.pendingAdd = null; this.state.polyPts = null; this.state.smart = null; this.state.decoTile = null;
     },
 
     // ---------------- 文档生命周期 ----------------
@@ -291,6 +291,7 @@
       this.doc = doc;
       this.undoStack = []; this.redoStack = []; this._pending = null; this._rev = 0; this.drag = null; this.cursor = null;
       this.state.selObj = null; this.state.hoverObj = null; this.state.pendingAdd = null;
+      this.state.decoTile = null;
       COL.reset(); Render.resetCaches();
       // 默认选中「地面材质」图层（最下面的地面层，如草地）：涂抹 = 从墙体中抠出地面
       let def = null, any = null, wall = null;
@@ -584,6 +585,7 @@
     startCreate(kind) {
       if (!this.doc) return;
       if (kind === 'smart') { UI.showSmartModal(); return; }
+      if (kind === 'deco') { UI.showDecoModal(); return; }
       this.state.pendingAdd = kind; this.state.selObj = null; this.state.polyPts = null; this.state.smart = null;
       this.state.tool = kind === 'warp' ? 'create-point' : (kind === 'spawn' ? 'create-poly' : 'create-rect');
       UI.renderAll(); this.requestRender();
@@ -596,6 +598,39 @@
         img: '拖拽放置当前材质代表瓦片作为装饰图块（先在左侧选材质）',
       };
       UI.toast(tips[kind] || '在地图上创建对象');
+    },
+    // 装饰放置模式：选好装饰瓦片后，在地图上连续点击放置 gid 瓦片对象（花 / 叶 / 草丛…）
+    startDecoPlace(tile) {
+      if (!this.doc || !this.db) { UI.toast('先打开或新建一张地图', 'err'); return; }
+      if (!tile || !tile.uid) return;
+      this.state.decoTile = { uid: tile.uid, name: tile.name, tsjRel: tile.tsjRel };
+      this.state.pendingAdd = 'deco'; this.state.selObj = null; this.state.polyPts = null; this.state.smart = null;
+      this.state.tool = 'create-point';
+      UI.renderAll(); this.requestRender();
+      UI.toast('放置装饰「' + tile.name + '」：在地图上点击放置（可连续点击；Alt 不吸附网格；Esc 结束）');
+    },
+    placeDecoAt(w, e) {
+      const doc = this.doc, db = this.db; if (!doc || !db) return;
+      const dt = this.state.decoTile; if (!dt) { UI.toast('请先选择装饰瓦片', 'err'); return; }
+      const tile = db.tilesById.get(dt.uid); if (!tile) { UI.toast('装饰瓦片不存在', 'err'); return; }
+      const tw = doc.tilewidth || 512, th = doc.tileheight || 512;
+      const sn = this.state.snap && !(e && e.altKey);
+      let x = sn ? Math.round(w.x / tw) * tw : Math.round(w.x);
+      let y = sn ? Math.round(w.y / th) * th : Math.round(w.y);
+      x = clamp(x, 0, doc.width * tw); y = clamp(y, 0, doc.height * th);
+      const entry = db.ensureTilesetEntry ? db.ensureTilesetEntry(doc, tile.tsjRel) : { firstgid: doc.firstgid };
+      // Tiled 瓦片对象：x,y = 左下角锚点；默认 1 格大小（doc.tilewidth）
+      const obj = {
+        gid: ((entry.firstgid + tile.id) >>> 0), id: doc.nextObjectId++, name: '', rotation: 0, type: '', visible: true,
+        width: tw, height: th, x, y,
+      };
+      const layer = this.ensureObjectLayer('decorations');
+      this.beginAction();
+      layer.objects.push(obj);
+      this._rev++; doc.dirty = true;
+      this.state.selLayerId = layer.id; this.state.selObj = { layerId: layer.id, objId: obj.id };
+      this.state.hoverObj = null;
+      this.commitAction(); UI.renderAll(); this.requestRender();
     },
     cancelCreate() { this.state.pendingAdd = null; this.state.polyPts = null; this.state.smart = null; if (String(this.state.tool).startsWith('create-')) this.state.tool = 'select'; UI.renderAll(); this.requestRender(); },
     // 智能生成区：选好「可站立材质种类」与「生成区预设」后进入矩形框选
@@ -864,6 +899,15 @@
         for (let oi = layer.objects.length - 1; oi >= 0; oi--) {
           const obj = layer.objects[oi];
           if (obj.visible === false) continue;
+          if (obj.gid) {
+            // Tiled 瓦片对象：锚点左下角 (x,y)，图像局部占 x∈[0,w], y∈[-h,0]，rotation 绕锚点顺时针
+            const ow = obj.width || 0, oh = obj.height || 0;
+            let lx = w.x - obj.x, ly = w.y - obj.y;
+            const rot = -(obj.rotation || 0) * Math.PI / 180;
+            if (rot) { const c = Math.cos(rot), s = Math.sin(rot); const dx = lx, dy = ly; lx = dx * c - dy * s; ly = dx * s + dy * c; }
+            if (lx >= -TOL && lx <= ow + TOL && ly >= -oh - TOL && ly <= TOL) return { layer, obj, part: 'body' };
+            continue;
+          }
           if (obj.polygon && obj.polygon.length >= 3) {
             const pts = obj.polygon;
             for (let i = 0; i < pts.length; i++) {
@@ -922,6 +966,24 @@
       const nx = Math.min(ax, wx), ny = Math.min(ay, wy), nw = Math.max(1, Math.abs(wx - ax)), nh = Math.max(1, Math.abs(wy - ay));
       if (o.x !== nx || o.y !== ny || o.width !== nw || o.height !== nh) {
         o.x = nx; o.y = ny; o.width = nw; o.height = nh;
+        this._rev++; this.doc.dirty = true; this.requestRender(); UI.updateDirty();
+      }
+    },
+
+    // 装饰瓦片对象缩放：锚点（左下角）固定，把鼠标换算到对象旋转后的局部坐标再改宽/高
+    dragResizeDeco(d, w, e) {
+      const o = d.obj, tw = this.doc.tilewidth, th = this.doc.tileheight;
+      const rot = (o.rotation || 0) * Math.PI / 180;
+      const c = Math.cos(rot), s = Math.sin(rot);
+      const dx = w.x - o.x, dy = w.y - o.y;
+      const lx = dx * c + dy * s, ly = -dx * s + dy * c;   // 局部坐标：x 向右、y 向下；图像占 y∈[-h,0]
+      let nw = o.width || tw, nh = o.height || th;
+      if (d.corner === 'ne' || d.corner === 'se') nw = Math.max(8, lx);
+      if (d.corner === 'ne' || d.corner === 'nw') nh = Math.max(8, -ly);
+      if (this.state.snap && !e.altKey) { nw = Math.max(8, Math.round(nw / tw) * tw); nh = Math.max(8, Math.round(nh / th) * th); }
+      else { nw = Math.max(8, Math.round(nw)); nh = Math.max(8, Math.round(nh)); }
+      if (o.width !== nw || o.height !== nh) {
+        o.width = nw; o.height = nh;
         this._rev++; this.doc.dirty = true; this.requestRender(); UI.updateDirty();
       }
     },
@@ -1135,8 +1197,9 @@
       }
       return out;
     },
-    finishCreatePoint(kind, w) {
+    finishCreatePoint(kind, w, e) {
       const doc = this.doc, tw = doc.tilewidth, th = doc.tileheight;
+      if (kind === 'deco') { this.placeDecoAt(w, e); return; }
       let x = w.x, y = w.y;
       if (this.state.snap) { x = (Math.floor(x / tw) + 0.5) * tw; y = (Math.floor(y / th) + 0.5) * th; } else { x = Math.round(x); y = Math.round(y); }
       x = clamp(x, 0, doc.width * tw); y = clamp(y, 0, doc.height * th);
@@ -1215,7 +1278,7 @@
         this.requestRender();
         return;
       }
-      if (tool === 'create-point') { if (btn === 0) this.finishCreatePoint(this.state.pendingAdd, w); return; }
+      if (tool === 'create-point') { if (btn === 0) this.finishCreatePoint(this.state.pendingAdd, w, e); return; }
       if (tool === 'create-poly') {
         if (btn !== 0) { this.cancelCreate(); return; }
         const doc = this.doc, tw = doc.tilewidth, th = doc.tileheight;
@@ -1242,6 +1305,8 @@
             this.beginAction();
             if (sel.obj.polygon && sel.obj.polygon.length) {
               this.drag = { mode: 'vertex', layer: sel.layer, obj: sel.obj, index: i };
+            } else if (sel.obj.gid) {
+              this.drag = { mode: 'resize-deco', layer: sel.layer, obj: sel.obj, corner: handles[i].corner };
             } else {
               this.drag = { mode: 'resize', layer: sel.layer, obj: sel.obj, corner: handles[i].corner, ox: sel.obj.x, oy: sel.obj.y, ow: sel.obj.width || 0, oh: sel.obj.height || 0 };
             }
@@ -1317,6 +1382,8 @@
           this.dragVertex(d, w, e);
         } else if (d.mode === 'resize') {
           this.dragResize(d, w, e);
+        } else if (d.mode === 'resize-deco') {
+          this.dragResizeDeco(d, w, e);
         }
       } else {
         if (this._bucketDown && Math.hypot(w.sx - this._bucketDown.sx, w.sy - this._bucketDown.sy) > 14) {
@@ -1343,7 +1410,7 @@
       if (d.mode === 'paint') { this.commitAction(); UI.refreshPanels(); this.requestRender(); }
       else if (d.mode === 'rect') { this.applyRect(d.rect, d.erase); this.commitAction(); UI.refreshPanels(); this.requestRender(); }
       else if (d.mode === 'create-rect') { const kind = this.state.pendingAdd; if (kind === 'smart') this.createSmartZones(d.rect, d.startW); else if (kind) this.finishCreateRect(kind, d.rect, d.startW); else this.cancelCreate(); }
-      else if (d.mode === 'object-move' || d.mode === 'vertex' || d.mode === 'resize') { this.commitAction(); UI.renderInspector(); this.requestRender(); }
+      else if (d.mode === 'object-move' || d.mode === 'vertex' || d.mode === 'resize' || d.mode === 'resize-deco') { this.commitAction(); UI.renderInspector(); this.requestRender(); }
     },
     onWheel(e) {
       if (!this.doc) return;

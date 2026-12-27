@@ -62,6 +62,7 @@
       helpOverlay: $('helpOverlay'), startClose: $('startClose'), addGrid: document.querySelector('.add-grid'),
       browseOverlay: $('browseOverlay'), browsePath: $('browsePath'), browseList: $('browseList'),
       smartOverlay: $('smartOverlay'), smartMat: $('smartMat'), smartPreset: $('smartPreset'),
+      decoOverlay: $('decoOverlay'), decoSearch: $('decoSearch'), decoAll: $('decoAll'), decoGrid: $('decoGrid'), decoCount: $('decoCount'),
     };
 
     // 顶栏
@@ -135,6 +136,17 @@
       const idx = pv === '' ? null : parseInt(pv, 10);
       els.smartOverlay.classList.add('hidden');
       app.confirmSmartZone(mat, isFinite(idx) ? idx : null);
+    });
+
+    // 花叶装饰选择器
+    $('decoClose').addEventListener('click', () => els.decoOverlay.classList.add('hidden'));
+    els.decoOverlay.addEventListener('mousedown', (e) => { if (e.target === els.decoOverlay) els.decoOverlay.classList.add('hidden'); });
+    els.decoSearch.addEventListener('input', () => UI._renderDecoList());
+    els.decoAll.addEventListener('change', () => UI._renderDecoList());
+    els.decoGrid.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-uid]'); if (!b) return;
+      const tile = app.db && app.db.tilesById.get(parseInt(b.dataset.uid, 10));
+      if (tile) UI._pickDeco(tile);
     });
 
     // 启动页
@@ -313,6 +325,68 @@
           h('span', null, '📁'), h('span', { class: 'bi-name' }, d.name), d.isAssets ? h('span', { class: 'bi-tag' }, 'assets') : null));
       }
     } catch (e) { els.browsePath.textContent = '读取失败：' + e.message; }
+  };
+
+  // ---- 花叶装饰选择器（添加 / 更换 gid 装饰瓦片） ----
+  let decoModal = { replace: null };
+  UI.showDecoModal = function (opts) {
+    if (!app.db) { UI.toast('请先载入素材', 'err'); return; }
+    decoModal.replace = (opts && opts.replaceObj) || null;
+    els.decoSearch.value = '';
+    els.decoAll.checked = false;
+    els.decoOverlay.classList.remove('hidden');
+    UI._renderDecoList();
+    setTimeout(() => { try { els.decoSearch.focus(); } catch (e) { /* ignore */ } }, 30);
+  };
+  UI._decoTiles = function () {
+    const db = app.db, out = [];
+    if (!db) return out;
+    const all = els.decoAll.checked;
+    for (const set of db.tilesets.values()) {
+      for (const t of set.tiles || []) {
+        const mat = db.materials.get(t.material);
+        const decor = !!(mat && mat.hidden);
+        if (!all && !decor) continue;
+        out.push(t);
+      }
+    }
+    return out;
+  };
+  UI._renderDecoList = function () {
+    const db = app.db; if (!db) return;
+    const q = String(els.decoSearch.value || '').trim().toLowerCase();
+    let list = UI._decoTiles();
+    if (q) list = list.filter((t) => (t.name + ' ' + t.material + ' ' + String(t.tsjRel || '').split('/').pop()).toLowerCase().indexOf(q) >= 0);
+    list.sort((a, b) => String(a.tsjRel).localeCompare(String(b.tsjRel)) || a.name.localeCompare(b.name));
+    els.decoCount.textContent = list.length + ' 个瓦片' + (decoModal.replace ? ' · 点击后更换选中装饰的图块' : ' · 点击后在地图上放置');
+    els.decoGrid.innerHTML = '';
+    if (!list.length) { els.decoGrid.appendChild(h('div', { class: 'empty-tip' }, '没有匹配的装饰瓦片（可勾选「显示全部瓦片」）')); return; }
+    const frag = document.createDocumentFragment();
+    for (const t of list) {
+      const cv = h('canvas', { width: 36, height: 36, class: 'deco-thumb' });
+      const c = cv.getContext('2d');
+      c.fillStyle = '#11141a'; c.fillRect(0, 0, 36, 36);
+      if (t.img) { try { c.drawImage(t.img, 0, 0, 36, 36); } catch (e) { /* ignore */ } }
+      const tsjName = String(t.tsjRel || '').split('/').pop().replace(/\.tsj$/i, '');
+      frag.appendChild(h('button', { class: 'deco-item', 'data-uid': String(t.uid), title: t.name + ' · ' + t.material + ' · ' + tsjName },
+        cv, h('span', { class: 'deco-name' }, t.name), h('span', { class: 'deco-tsj' }, tsjName)));
+    }
+    els.decoGrid.appendChild(frag);
+  };
+  UI._pickDeco = function (tile) {
+    els.decoOverlay.classList.add('hidden');
+    if (decoModal.replace) {
+      const obj = decoModal.replace, doc = app.doc, db = app.db;
+      if (!obj || !doc || !db) return;
+      app.beginAction();
+      const entry = db.ensureTilesetEntry ? db.ensureTilesetEntry(doc, tile.tsjRel) : { firstgid: doc.firstgid };
+      obj.gid = ((entry.firstgid + tile.id) >>> 0);
+      app._rev++; doc.dirty = true;
+      app.commitAction(); UI.renderInspector(); UI.updateDirty(); app.requestRender();
+      UI.toast('已更换为「' + tile.name + '」', 'ok');
+      return;
+    }
+    app.startDecoPlace(tile);
   };
 
   // ---- 智能生成区弹窗 ----
@@ -738,7 +812,10 @@
     // 几何：坐标 / 尺寸 / 旋转
     if (isImg) {
       const tt = db.tileFromGid(obj.gid, doc);
-      sec.appendChild(h('div', { class: 'info-line' }, '图块：', h('b', null, tt ? tt.tile.name : '未知 gid ' + obj.gid), tt ? ' · ' + tt.tile.material : ''));
+      const line = h('div', { class: 'info-line' }, '图块：', h('b', null, tt ? tt.tile.name : '未知 gid ' + obj.gid),
+        tt ? ' · ' + tt.tile.material + ' · ' + String(tt.tsjRel || '').split('/').pop() : '');
+      line.appendChild(h('button', { class: 'btn sm', style: 'margin-left:6px', title: '从装饰瓦片选择器里换一个花 / 叶 / 装饰图块', onclick: () => UI.showDecoModal({ replaceObj: obj }) }, '更换装饰…'));
+      sec.appendChild(line);
     }
     const geo = h('div', { class: 'field-row' });
     geo.appendChild(field('x', numInput(Math.round(obj.x * 100) / 100, (v) => { const n = parseFloat(v); if (isFinite(n)) obj.x = n; })));
@@ -871,6 +948,7 @@
     } else if (mat && app.state.tool === 'bucket') toolTxt += ' · 填充为：' + mat.label + '（' + (DOC().matRole(mat) === 'ground' ? '地面' : DOC().matRole(mat) === 'overlay' ? '叠层' : '墙体') + '）';
     if (app.state.tool === 'create-poly') { const n = app.state.polyPts ? app.state.polyPts.length : 0; toolTxt += ' · 已画 ' + n + ' 个节点（点回第一个节点 / 双击 / Enter 闭合，Backspace 撤销上一点，Esc 取消）'; }
     else if (app.state.pendingAdd === 'smart') toolTxt += ' · 拖拽矩形框选可站立 ¼ 格（材质：' + (app.state.smart && app.state.smart.matKey ? ((app.db.materials.get(app.state.smart.matKey) || {}).label || app.state.smart.matKey) : '任意') + '，Esc 取消）';
+    else if (app.state.pendingAdd === 'deco' && app.state.decoTile) toolTxt += ' · 放置装饰「' + app.state.decoTile.name + '」：点击地图放置（Alt 不吸附网格，Esc 结束）';
     else if (app.state.pendingAdd) toolTxt += ' · 正在创建：' + (TYPE_NAMES[app.state.pendingAdd] || app.state.pendingAdd) + '（Esc 取消）';
     els.stTool.textContent = toolTxt;
     els.stZoom.textContent = '缩放 ' + (app.view.zoom * 100).toFixed(app.view.zoom < 0.1 ? 1 : 0) + '%（一格 ' + Math.round(appDoc.tilewidth * app.view.zoom) + 'px）';
