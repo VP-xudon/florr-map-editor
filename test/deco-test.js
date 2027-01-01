@@ -90,7 +90,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     log('4) placed #1:', placed1);
     const p1 = JSON.parse(placed1);
     check('click places gid decoration into decorations layer', p1 && /clover/.test(p1.tile || '') && p1.w === 512 && p1.h === 512);
-    check('snap aligns anchor to tile grid', p1.x === 3072 && p1.y === 3072, p1.x + ',' + p1.y);
+    check('decoration uses free pixel anchor (no grid snap)', p1.x === 2816 && p1.y === 2816, p1.x + ',' + p1.y);
     // 旋转后的命中测试：点在旋转后图像中心应命中该对象（左下锚点 + 绕锚点旋转口径）
     const hitRot = await b.eval(`(function(){
       const app=__editor, R=ME.Render, l=app.doc.stack.find(x=>x.kind==='object' && x.name==='decorations'), obj=l.objects[0];

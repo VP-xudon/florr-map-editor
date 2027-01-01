@@ -1,4 +1,4 @@
-// test/test10.js — 单一 ¼ 格编辑模型：¼ 格表为唯一数据源 / 墙-陆 ¼ 格接壤 / 不同墙体同格接壤 / 对角保护 / 导出
+// test/test10.js — 偏移格编辑模型（1 瓦片大小、偏移半格）/ 墙-陆与多墙体象限接壤 / 对角保护 / 对象自由坐标 / 导出
 'use strict';
 const path = require('path');
 const { launch, sleep } = require('./cdp');
@@ -12,6 +12,8 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
   let fails = 0;
   const check = (name, ok, detail) => { log((ok ? '  ✓ ' : '  ✗ ') + name + (detail !== undefined ? '  [' + detail + ']' : '')); if (!ok) fails++; };
   try {
+    await b.send('Network.enable');
+    await b.send('Network.enable');
     await b.goto(BASE + '/');
     await b.waitFor('!!(window.__editor && window.__editor.info)');
     await b.eval(`__editor.loadDb(${JSON.stringify(ASSETS)})`);
@@ -36,7 +38,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     check('no dark seam pixels at fit zoom', sj.darkPixels <= 8, sj.darkPixels);
     await b.eval(`(function(){ __editor.state.showObjects=true; __editor.state.showLabels=true; __editor.state.showGrid=true; __editor.requestRender(); })()`);
 
-    // ===== B) 单一 ¼ 格表 & UI 不再有模式切换 / 偏移格说法 =====
+    // ===== B) 模型 / UI / 材质汉化 / 完整材质过滤 =====
     const bres = await b.eval(`(function(){
       const app=__editor, d=app.doc, db=app.db, DOC=ME.DOC;
       const dirt=d.stack.find(l=>l.name==='dirt');
@@ -44,30 +46,41 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
       for (let i=0;i<dirt.pat.length;i+=11) { const og=dirt.origGid[i]; if(og===DOC.MOD||!og) continue; const t=db.tileFromGid(og, d); if(!t) continue; checked++; if (dirt.pat[i]!==db.transformMask(t.tile.mask,t.flags)) patBad++; }
       let gridBad=0;
       for (const l of d.stack) { if (l.kind!=='tile') continue; for (let i=0;i<l.pat.length;i++) if ((l.grid[i]?1:0)!==(l.pat[i]?1:0)) gridBad++; }
+      const pal=[...document.querySelectorAll('#matPalette .mat-item')].map(b=>b.dataset.mat);
+      const partialInPal = pal.filter(k => { const m=db.materials.get(k); return !m || m.kind==='partial'; });
+      const labels = ['savana','savana_wall','gobi','gobi_wall','grass','shipwreck_rim_sweep'].map(k => k+'='+db.materials.get(k).label);
+      const badLabel = ['savana','savana_wall','gobi','gobi_wall','grass'].filter(k => !/[\u4e00-\u9fff]/.test(db.materials.get(k).label));
       return JSON.stringify({
         hasEditMode: 'editMode' in d,
         editChips: document.querySelectorAll('[data-edit]').length,
-        offsetWordInPage: /偏移格/.test(document.body.innerText),
-        patChecked: checked, patBad, gridBad,
+        hasSnapBox: !!document.getElementById('tgSnap'),
         brushSizes: [...document.querySelectorAll('#brushBar [data-size]')].map(b=>b.dataset.size).join(','),
+        patChecked: checked, patBad, gridBad,
+        palCount: pal.length, partialInPal: partialInPal.join(','),
+        labels, badLabel: badLabel.join(','),
+        complete: { desert: db.materials.get('desert').complete, grass: db.materials.get('grass').complete, castle: db.materials.get('castle').complete },
       });
     })()`);
     const bj = JSON.parse(bres);
-    log('B) single ¼-table & UI:', bres);
+    log('B) model / UI / i18n / palette:', bres);
     check('doc has no editMode', bj.hasEditMode === false);
     check('no edit-mode chips in UI', bj.editChips === 0);
-    check('no “偏移格” wording in UI', bj.offsetWordInPage === false);
+    check('snap checkbox removed', bj.hasSnapBox === false);
+    check('brush sizes are offset cells 1,2,3,5', bj.brushSizes === '1,2,3,5', bj.brushSizes);
     check('imported pat matches actual tile mask', bj.patBad === 0, bj.patChecked + ' checked');
     check('grid derived from pat', bj.gridBad === 0);
+    check('material palette has no partial materials', bj.palCount > 20 && bj.partialInPal === '', bj.palCount + ' / ' + bj.partialInPal);
+    check('local materials translated from assets i18n', bj.badLabel === '', bj.labels.join(' '));
+    check('partial materials flagged incomplete', bj.complete.desert === false && bj.complete.grass === true && bj.complete.castle === true);
 
-    // ===== C) 新图：¼ 格编辑（真实鼠标点击） =====
-    await b.eval(`(function(){ __editor.doc.dirty=false; document.getElementById('btnOpen').click(); document.getElementById('newName').value='quad_test'; document.getElementById('newW').value='10'; document.getElementById('newH').value='8'; document.getElementById('btnCreate').click(); })()`);
-    await b.waitFor(`!!(__editor.doc && __editor.doc.name==='quad_test') && document.getElementById('busy').classList.contains('hidden') && document.getElementById('startOverlay').classList.contains('hidden')`, 20000);
+    // ===== C) 新图：偏移格编辑（真实鼠标点击） =====
+    await b.eval(`(function(){ __editor.doc.dirty=false; document.getElementById('btnOpen').click(); document.getElementById('newName').value='offset_test'; document.getElementById('newW').value='10'; document.getElementById('newH').value='8'; document.getElementById('btnCreate').click(); })()`);
+    await b.waitFor(`!!(__editor.doc && __editor.doc.name==='offset_test') && document.getElementById('busy').classList.contains('hidden') && document.getElementById('startOverlay').classList.contains('hidden')`, 20000);
     await b.eval(`(function(){ const R=ME.Render, d=__editor.doc; R.fit(d); __editor.requestRender(); })()`);
     await sleep(250);
-    await b.eval(`window.__qp = function(qx,qy){ const R=ME.Render, cv=R.canvas, r=cv.getBoundingClientRect(), d=__editor.doc; const s=R.worldToScreen((qx+0.5)*256,(qy+0.5)*256); return {x:r.left+s.x, y:r.top+s.y}; };`);
-    async function clickQ(qx, qy, right) {
-      const p = await b.eval(`window.__qp(${qx},${qy})`);
+    await b.eval(`window.__cp = function(cx,cy){ const R=ME.Render, cv=R.canvas, r=cv.getBoundingClientRect(), d=__editor.doc; const s=R.worldToScreen(cx*d.tilewidth, cy*d.tileheight); return {x:r.left+s.x, y:r.top+s.y}; };`);
+    async function clickCell(cx, cy, right) {
+      const p = await b.eval(`window.__cp(${cx},${cy})`);
       const btn = right ? 'right' : 'left';
       await b.mouse('mouseMoved', p.x, p.y, {});
       await b.mouse('mousePressed', p.x, p.y, { button: btn, buttons: right ? 2 : 1 });
@@ -79,31 +92,33 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
 
     // 1) 草地油漆桶点一下 → 整图草地（清掉初始实心墙）
     await b.eval(`__editor.selectMaterial('grass'); __editor.setTool('bucket');`);
-    await clickQ(2, 2);
-    check('bucket grass clears initial wall', (await patOf('dirt', 3, 3)) === 0 && (await patOf('grass', 3, 3)) === 15, 'dirt=' + await patOf('dirt', 3, 3) + ' grass=' + await patOf('grass', 3, 3));
+    await clickCell(3, 3);
+    check('bucket grass clears initial wall', (await patOf('dirt', 3, 3)) === 0 && (await patOf('grass', 3, 3)) === 15, 'dirt=' + await patOf('dirt', 3, 3));
 
-    // 2) 泥土（墙体）画笔：单 ¼ 格依次画满 tile(3,3)
+    // 2) 泥土墙：偏移格 (3,3) → 覆盖 (3,3)TL/(2,3)TR/(2,2)BR/(3,2)BL 各一个象限
     await b.eval(`__editor.selectMaterial('dirt'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
-    await clickQ(6, 6);   // TL
-    check('paint ¼ TL → pat 8', (await patOf('dirt', 3, 3)) === 8 && /dirt_tl/.test(await tileAt('dirt', 3, 3)), await patOf('dirt', 3, 3) + ' ' + await tileAt('dirt', 3, 3));
-    await clickQ(7, 6);   // TR
-    check('paint ¼ TR → pat 12 (top half)', (await patOf('dirt', 3, 3)) === 12, await patOf('dirt', 3, 3));
-    await clickQ(6, 7);   // BL
-    check('paint ¼ BL → pat 13', (await patOf('dirt', 3, 3)) === 13, await patOf('dirt', 3, 3));
-    await clickQ(7, 7);   // BR
-    check('paint ¼ BR → pat 15 (full tile)', (await patOf('dirt', 3, 3)) === 15 && /dirt_c/.test(await tileAt('dirt', 3, 3)), await patOf('dirt', 3, 3) + ' ' + await tileAt('dirt', 3, 3));
+    await clickCell(3, 3);
+    const q1 = await b.eval(`(function(){ const d=__editor.doc, l=d.stack.find(x=>x.name==='dirt'); return [l.pat[3*10+3], l.pat[3*10+2], l.pat[2*10+2], l.pat[2*10+3]].join(','); })()`);
+    check('offset cell paints 4 surrounding quadrants (TL/TR/BR/BL)', q1 === '8,4,2,1', q1);
+    // 相邻偏移格 (4,3) → (3,3) 变上半格 12
+    await clickCell(4, 3);
+    check('adjacent offset cell → half tile (12)', (await patOf('dirt', 3, 3)) === 12, await patOf('dirt', 3, 3));
+    await clickCell(4, 4);  // (3,3) 加 BR → 14
+    check('offset cell adds BR → 14', (await patOf('dirt', 3, 3)) === 14, await patOf('dirt', 3, 3));
+    await clickCell(3, 4);  // (3,3) 加 BL → 15
+    check('four offset cells complete tile → 15', (await patOf('dirt', 3, 3)) === 15, await patOf('dirt', 3, 3));
 
-    // 3) 地面草地抠掉 TL ¼ 格 → 墙-陆 ¼ 格接壤
+    // 3) 地面草地抠掉偏移格 (3,3) → 墙-陆 偏移格接壤（4 个象限被清）
     await b.eval(`__editor.selectMaterial('grass'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
-    await clickQ(6, 6);
-    check('ground ¼ carve clears only TL of wall', (await patOf('dirt', 3, 3)) === 7 && (await patOf('grass', 3, 3)) === 15, 'dirt=' + await patOf('dirt', 3, 3));
+    await clickCell(3, 3);
+    check('ground offset cell carves only its 4 quadrants', (await patOf('dirt', 3, 3)) === 7 && (await patOf('dirt', 2, 2)) === 0, (await patOf('dirt', 3, 3)) + ',' + (await patOf('dirt', 2, 2)));
     check('wall resolves to 3-quadrant tile', /dirt_tri/.test(await tileAt('dirt', 3, 3)), await tileAt('dirt', 3, 3));
 
-    // 4) 同格不同种墙体接壤：castle 画 TR，water 画 BL，剩 dirt 在 BR → 四材质同格各占 ¼
+    // 4) 同格不同种墙体接壤：castle 偏移格 (4,3) 占 (3,3) TR，water 偏移格 (3,4) 占 (3,3) BL，dirt 剩 BR → 四材质同格
     await b.eval(`__editor.selectMaterial('castle'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
-    await clickQ(7, 6);   // TR
+    await clickCell(4, 3);
     await b.eval(`__editor.selectMaterial('water'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
-    await clickQ(6, 7);   // BL
+    await clickCell(3, 4);
     const mix = await b.eval(`(function(){ const d=__editor.doc, W=d.width, ci=3*W+3; const out={}; for(const l of d.stack){ if(l.kind==='tile') out[l.name]=l.pat[ci]; } return JSON.stringify(out); })()`);
     log('C4) four-way junction pats:', mix);
     const mj = JSON.parse(mix);
@@ -112,25 +127,45 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     check('water occupies BL (1)', mj.water === 1, mj.water);
     check('grass base stays full (15)', mj.grass === 15, mj.grass);
 
-    // 5) 对角保护：在只有 BR(2) 的 dirt 上直接画 TL → 会变成对角 10，应跳过并提示
+    // 5) 对角保护：dirt 在 (3,3) 只有 BR(2)，画偏移格 (3,3) 会给 (3,3) 加 TL → 10 对角，整格跳过并提示
     await b.eval(`__editor.selectMaterial('dirt'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
-    await clickQ(6, 6);
-    check('diagonal add rejected (pat stays 2)', (await patOf('dirt', 3, 3)) === 2, await patOf('dirt', 3, 3));
+    const beforeDiag = await b.eval(`(function(){ const d=__editor.doc, l=d.stack.find(x=>x.name==='dirt'); return l.pat[3*d.width+3]+','+l.pat[2*d.width+2]; })()`);
+    await clickCell(3, 3);
+    const afterDiag = await b.eval(`(function(){ const d=__editor.doc, l=d.stack.find(x=>x.name==='dirt'); return l.pat[3*d.width+3]+','+l.pat[2*d.width+2]; })()`);
+    check('diagonal offset paint rejected atomically', beforeDiag === afterDiag && (await patOf('dirt', 3, 3)) === 2, afterDiag);
     check('diagonal toast shown', /对角/.test(await b.eval(`document.getElementById('toast').textContent`)), await b.eval(`document.getElementById('toast').textContent`));
 
-    // 6) 橡皮擦单 ¼ 格
+    // 6) 橡皮擦偏移格：擦 castle (4,3) → (3,3) TR 清零
     await b.eval(`__editor.selectMaterial('castle'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
-    await clickQ(7, 6, true);  // 右键擦 castle TR → 0
-    check('eraser removes single ¼ quad', (await patOf('castle', 3, 3)) === 0, await patOf('castle', 3, 3));
+    await clickCell(4, 3, true);
+    check('eraser removes offset cell quadrants', (await patOf('castle', 3, 3)) === 0, await patOf('castle', 3, 3));
 
-    // 7) 油漆桶（¼ 格连通）：水层点草地 → 把连通草地换成水
+    // 7) 地图边界偏移格（不足一格）：(0,0) 只有 (0,0) 的 TL 象限
+    const corner = await b.eval(`(function(){ const app=__editor, d=app.doc, db=app.db, DOC=ME.DOC; app.selectMaterial('castle'); const c=d.stack.find(l=>l.mat==='castle'); const r=DOC.paintOffsetCell(d, db, c, 0, 0, 1, 0, null, {tx:0,ty:0}); return r+'|'+c.pat[0]+','+c.pat[1]+','+c.pat[d.width]+','+c.pat[d.width+1]; })()`);
+    check('border offset cell edits partial (only in-map quadrant)', corner === 'ok|8,0,0,0', corner);
+
+    // 8) 油漆桶（¼ 格连通）：水层点草地 → 连通草地换成水
     await b.eval(`__editor.selectMaterial('water'); __editor.setTool('bucket');`);
-    await clickQ(12, 12);
+    await clickCell(6, 6);
     const bucketInfo = await b.eval(`(function(){ const d=__editor.doc; const l=d.stack.find(x=>x.name==='water'); let n=0; for(let i=0;i<l.pat.length;i++) if(l.pat[i]===15) n++; return JSON.stringify({waterFullCells:n, toast:document.getElementById('toast').textContent}); })()`);
-    log('C7) bucket water:', bucketInfo);
+    log('C8) bucket water:', bucketInfo);
     check('bucket fills connected ground quads with water', JSON.parse(bucketInfo).waterFullCells > 50, bucketInfo);
 
-    // 8) 导出：无对角图案、gid 全部有效、往返一致
+    // 9) 对象不再自动对齐格点：矩形对象 / 传送门点 / 装饰放置都是自由 1px 坐标
+    const free = await b.eval(`(function(){
+      const app=__editor, d=app.doc;
+      app.finishCreateRect('checkpoint', { x0: 333.2, y0: 471.6, x1: 777.8, y1: 905.1 }, { x: 500, y: 600 });
+      const cp = d.stack.find(l=>l.name==='checkpoints').objects.slice(-1)[0];
+      app.finishCreatePoint('warp', { x: 1234.6, y: 876.4 }, {});
+      const wp = d.stack.find(l=>l.name==='warps').objects.slice(-1)[0];
+      return JSON.stringify({ cp: [cp.x, cp.y, cp.width, cp.height], wp: [wp.x, wp.y] });
+    })()`);
+    log('C9) free object coords:', free);
+    const fj = JSON.parse(free);
+    check('checkpoint rect uses free pixel coords (no grid snap)', fj.cp[0] === 333 && fj.cp[1] === 472 && fj.cp[2] === 445 && fj.cp[3] === 433, fj.cp.join(','));
+    check('warp point uses free pixel coords (no tile-center snap)', fj.wp[0] === 1235 && fj.wp[1] === 876, fj.wp.join(','));
+
+    // 10) 导出：无对角图案、gid 全部有效、往返一致
     const exp = await b.eval(`(async function(){
       const app=__editor, d=app.doc, db=app.db, DOC=ME.DOC;
       let diag=0;
@@ -138,7 +173,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
       const tmj = await app.buildTmj();
       let invalidGid=0;
       for (const l of tmj.layers) { if (l.type!=='tilelayer') continue; const gids = await DOC.decodeLayer(l); for (let i=0;i<gids.length;i++){ const g=gids[i]&0x0fffffff; if(g && !db.tileFromGid(g, d)) invalidGid++; } }
-      const doc2 = await DOC.importTmj(tmj, {name:'quad_rt', path:null}, db);
+      const doc2 = await DOC.importTmj(tmj, {name:'offset_rt', path:null}, db);
       let patDiff=0;
       for (let li=0; li<d.stack.length; li++) {
         const a=d.stack[li], b2=doc2.stack[li];
@@ -147,20 +182,22 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
       }
       return JSON.stringify({diag, invalidGid, patDiff});
     })()`);
-    log('C8) export integrity:', exp);
+    log('C10) export integrity:', exp);
     const ej = JSON.parse(exp);
     check('no diagonal patterns in modified cells', ej.diag === 0);
     check('all exported gids valid', ej.invalidGid === 0);
     check('export → import pat roundtrip exact', ej.patDiff === 0, ej.patDiff);
 
     await sleep(100);
-    await b.screenshot(path.join(OUT, '52-quad-editor.png'));
+    await b.screenshot(path.join(OUT, '52-offset-editor.png'));
 
-    // 9) 撤销 / 重做
-    const undoOk = await b.eval(`(function(){ const app=__editor, d=app.doc; const w=()=>d.stack.find(x=>x.name==='water'); const before=w().pat[0]; app.undo(); const mid=w().pat[0]; app.redo(); return before===w().pat[0] && mid!==before; })()`);
+    // 11) 撤销 / 重做
+    const undoOk = await b.eval(`(function(){ const app=__editor, d=app.doc; const w=()=>d.stack.find(x=>x.name==='water'); const sum=()=>{ const l=w(); let n=0; for(let i=0;i<l.pat.length;i++) if(l.pat[i]) n++; return n; }; const before=sum(); app.undo(); app.undo(); app.undo(); const mid=sum(); app.redo(); app.redo(); app.redo(); return before===sum() && mid<before && before>50; })()`);
     check('undo / redo restores ¼ table', undoOk);
 
     const errs = b.consoleErrors();
+    const nf = b.events.filter(e => e.method === 'Network.responseReceived' && e.params.response.status >= 400).map(e => e.params.response.status + ' ' + e.params.response.url);
+    if (nf.length) log('404s:', nf.join('\n'));
     log('console errors:', errs.length ? errs.join('\n') : 'none');
     if (errs.length) fails++;
     log(fails ? 'FAILED: ' + fails : 'ALL PASS');

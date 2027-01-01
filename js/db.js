@@ -201,6 +201,19 @@
     return out;
   }
 
+  // 材质名汉化包（assets 里的 static/i18n/zh_CN/materials.txt）：
+  //   Materials/<材质键>/Name=<中文名>   （也接受 Materials/<材质键>=<中文名>）
+  function parseI18nMaterials(text) {
+    const out = {};
+    for (const line of String(text || '').split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || t[0] === '#') continue;
+      const m = /^(?:Materials?|Tiles?)\/([^/=\s]+)(?:\/Name)?\s*=\s*(.+)$/.exec(t);
+      if (m) out[m[1]] = m[2].trim();
+    }
+    return out;
+  }
+
   // ---------------- 在线素材库（florr 官方 CDN） ----------------
   // 官方站点 florr.io 首页里带 versionHash，静态资源在 https://static.florr.io/<hash>/…（CORS: *）。
   // 版本号来源优先级：本地服务 /api/editor/official → 同源 official.json（仓库定时更新）→ CORS 代理抓 florr.io 首页。
@@ -546,6 +559,11 @@
     if (!tsjMap.has(primaryRel)) primaryRel = list.find((e) => tsjMap.has(e.rel)) ? list.find((e) => tsjMap.has(e.rel)).rel : tsjMap.keys().next().value;
 
     const primaryTsj = tsjMap.get(primaryRel).tsj;
+    // 材质汉化：读取 assets 里的 i18n 材质包（缺文件时退回内置 MATERIAL_LABELS）
+    let matLabels = {};
+    try {
+      if (meta.readText) matLabels = parseI18nMaterials(await meta.readText('static/i18n/zh_CN/materials.txt'));
+    } catch (e) { matLabels = {}; }
     const db = {
       dir: meta.dir, abs: meta.abs, assetBase: meta.assetBase,
       staticMode: !!meta.staticMode, online: !!meta.online, readOnly: !!(meta.readOnly || meta.online),
@@ -558,7 +576,7 @@
       tilesById: new Map(), tilesByName: new Map(), materials: new Map(), materialList: [],
       _flipCache: new Map(), _swatchCache: new Map(),
       transformPoint, transformMask, flipRawBits, flagsFromRaw, pointInPolygon, popcount,
-      materialLabel,
+      materialLabel: (key) => matLabels[key] || materialLabel(key),
     };
 
     let done = 0;
@@ -602,7 +620,7 @@
       let mat = db.materials.get(rec.material);
       if (!mat) {
         mat = {
-          key: rec.material, label: materialLabel(rec.material), tiles: [], patterns: new Map(),
+          key: rec.material, label: matLabels[rec.material] || materialLabel(rec.material), tiles: [], patterns: new Map(),
           resolve: new Array(16).fill(null), variants: [], kind: 'full', swatchTileId: rec.uid,
           color: rec.color, hasCollision: false, fromWang: false, hidden: false,
         };
@@ -655,6 +673,8 @@
       const inPrimary = mat.tiles.some((t) => t.tsjRel === primaryRel);
       const hasStructure = mat.tiles.some((t) => t.fromWang || t.hasCover || (t.collision && t.collision.length) || t.shape);
       mat.hidden = !inPrimary && !hasStructure && mat.tiles.length <= 1;
+      // 完整材质 = 整格材质(full) 或 13 种图案齐全的墙体材质(quad)；其余 partial 材质是大地形的边缘/碎片（非完整材质），不进材质面板
+      mat.complete = mat.kind === 'full' || mat.kind === 'quad';
       // 代表瓦片（画材质色块用）：覆盖最多、flags=0、变体最小
       let best = mat.tiles[0], bestScore = -1;
       for (const t of mat.tiles) {
@@ -819,14 +839,15 @@
       db._swatchCache.set(key, cv);
       return cv;
     };
-    const visibleMats = db.materialList.filter((m) => !m.hidden);
+    const visibleMats = db.materialList.filter((m) => !m.hidden && m.complete);
     db.stats = {
       tilesets: tsjMap.size,
       tiles: records.length, materials: visibleMats.length,
-      decor: db.materialList.length - visibleMats.length,
+      decor: db.materialList.filter((m) => m.hidden).length,
+      incomplete: db.materialList.filter((m) => !m.hidden && !m.complete).length,
       quad: visibleMats.filter((m) => m.kind === 'quad').length,
       full: visibleMats.filter((m) => m.kind === 'full').length,
-      partial: visibleMats.filter((m) => m.kind === 'partial').length,
+      partial: db.materialList.filter((m) => !m.hidden && m.kind === 'partial').length,
       missingImages: records.filter((r) => !r.img).length,
     };
     return db;
@@ -835,6 +856,6 @@
   ME.DB = {
     loadDatabase, loadDatabaseFromFiles, loadDatabaseOnline, buildDatabase,
     parseTileName, transformPoint, transformMask, flipRawBits, flagsFromRaw, materialLabel,
-    ALL_PATTERNS, CANDIDATE_MAPS, CANDIDATE_TSJS, ONLINE_DIR, parseOfficialHash, parseI18nMobs,
+    ALL_PATTERNS, CANDIDATE_MAPS, CANDIDATE_TSJS, ONLINE_DIR, parseOfficialHash, parseI18nMobs, parseI18nMaterials,
   };
 })();

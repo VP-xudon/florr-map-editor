@@ -52,7 +52,7 @@
     app = a;
     UI.initAsk();
     els = {
-      mapMeta: $('mapMeta'), modeSwitch: $('modeSwitch'), tgGrid: $('tgGrid'), tgObj: $('tgObj'), tgLabel: $('tgLabel'), tgSnap: $('tgSnap'),
+      mapMeta: $('mapMeta'), modeSwitch: $('modeSwitch'), tgGrid: $('tgGrid'), tgObj: $('tgObj'), tgLabel: $('tgLabel'),
       btnUndo: $('btnUndo'), btnRedo: $('btnRedo'), btnOpen: $('btnOpen'), btnSave: $('btnSave'), btnExport: $('btnExport'), btnHelp: $('btnHelp'),
       layerList: $('layerList'), matPalette: $('matPalette'), variantRow: $('variantRow'), inspector: $('inspector'),
       toolDock: $('toolDock'), brushBar: $('brushBar'),
@@ -73,7 +73,6 @@
     els.tgGrid.addEventListener('change', () => { app.state.showGrid = els.tgGrid.checked; app.requestRender(); });
     els.tgObj.addEventListener('change', () => { app.state.showObjects = els.tgObj.checked; app.requestRender(); });
     els.tgLabel.addEventListener('change', () => { app.state.showLabels = els.tgLabel.checked; app.requestRender(); });
-    els.tgSnap.addEventListener('change', () => { app.state.snap = els.tgSnap.checked; });
     els.btnUndo.addEventListener('click', () => app.undo());
     els.btnRedo.addEventListener('click', () => app.redo());
     els.btnOpen.addEventListener('click', () => UI.showStart(true));
@@ -300,9 +299,9 @@
     els.mapsDirHint.textContent = (db.mapsDirDefault || '') + ' · ' + (db.maps ? db.maps.length : 0) + ' 张' + (db.online ? ' · 在线只读' : '');
     UI.renderMapList(db.maps || []);
     // 新图材质下拉
-    const fullMats = db.materialList.filter((x) => !x.hidden && DOC().isGroundMat(x))
+    const fullMats = db.materialList.filter((x) => !x.hidden && x.complete && DOC().isGroundMat(x))
       .sort((a, b) => (b.variants.length > 1 ? 1 : 0) - (a.variants.length > 1 ? 1 : 0));
-    const quadMats = db.materialList.filter((x) => !x.hidden && x.kind === 'quad');
+    const quadMats = db.materialList.filter((x) => !x.hidden && x.complete && x.kind === 'quad');
     const opts = (list) => list.map((x) => h('option', { value: x.key }, x.label + '  (' + x.key + ')' + (x.kind === 'partial' ? ' · 边缘型' : '')));
     els.newFloor.innerHTML = '';
     for (const o of opts(fullMats)) els.newFloor.appendChild(o);
@@ -476,7 +475,7 @@
     for (const b of els.modeSwitch.querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === st.mode);
     for (const b of els.toolDock.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tool === st.tool);
     for (const b of document.querySelectorAll('#brushBar [data-size]')) b.classList.toggle('on', parseInt(b.dataset.size, 10) === st.brushSize);
-    els.tgGrid.checked = st.showGrid; els.tgObj.checked = st.showObjects; els.tgLabel.checked = st.showLabels; els.tgSnap.checked = st.snap;
+    els.tgGrid.checked = st.showGrid; els.tgObj.checked = st.showObjects; els.tgLabel.checked = st.showLabels;
     for (const b of els.addGrid.querySelectorAll('button[data-add]')) b.classList.toggle('on', st.pendingAdd === b.dataset.add);
     els.btnUndo.disabled = !app.canUndo();
     els.btnRedo.disabled = !app.canRedo();
@@ -557,10 +556,11 @@
     const activeLayer = app.getActiveTileLayer ? app.getActiveTileLayer() : null;
     const activeMat = activeLayer ? activeLayer.mat : null;
     els.matPalette.innerHTML = '';
+    const complete = (m) => !m.hidden && m.complete;
     const groups = [
-      ['地面材质 · 铺底（涂抹 = 抠出该 ¼ 格上方图层）', db.materialList.filter((m) => !m.hidden && DOC().matRole(m) === 'ground')],
-      ['墙体材质 · ¼ 格编辑（替换同 ¼ 格其它墙体）', db.materialList.filter((m) => !m.hidden && DOC().matRole(m) === 'wall')],
-      ['叠层材质 · 叠加在表面（桥 / 装饰 / 树叶 / 藤蔓 / 海草…）', db.materialList.filter((m) => !m.hidden && DOC().matRole(m) === 'overlay')],
+      ['地面材质 · 铺底（涂抹 = 抠出该偏移格上方图层）', db.materialList.filter((m) => complete(m) && DOC().matRole(m) === 'ground')],
+      ['墙体材质 · 偏移格编辑（替换同象限其它墙体）', db.materialList.filter((m) => complete(m) && DOC().matRole(m) === 'wall')],
+      ['叠层材质 · 叠加在表面（桥 / 装饰 / 入口…）', db.materialList.filter((m) => complete(m) && DOC().matRole(m) === 'overlay')],
     ];
     for (const [title, list] of groups) {
       if (!list.length) continue;
@@ -572,7 +572,7 @@
         const tag = m.variants.length > 1 ? h('span', { class: 'tag' }, ' ×' + m.variants.length) : null;
         grid.appendChild(h('button', {
           class: 'mat-item' + (m.key === activeMat ? ' on' : ''), 'data-mat': m.key,
-          title: m.label + '（' + m.key + '）· ' + (DOC().matRole(m) === 'ground' ? '地面材质（铺底，涂抹 = 清掉该 ¼ 格上方图层）' : DOC().matRole(m) === 'overlay' ? '叠层材质（叠加在表面，不清除下方）' : '墙体材质（¼ 格编辑，按 ¼ 格表显示）') + ' · ' + m.tiles.length + ' 张瓦片' + (m.hasCollision ? ' · 含碰撞体' : ''),
+          title: m.label + '（' + m.key + '）· ' + (DOC().matRole(m) === 'ground' ? '地面材质（铺底，涂抹 = 清掉该偏移格上方图层）' : DOC().matRole(m) === 'overlay' ? '叠层材质（叠加在表面，不清除下方）' : '墙体材质（偏移格编辑，按 ¼ 格表显示）') + ' · ' + m.tiles.length + ' 张瓦片' + (m.hasCollision ? ' · 含碰撞体' : ''),
           onclick: () => app.selectMaterial(m.key),
         }, sw, h('span', { class: 'mat-info' }, h('span', { class: 'mat-name' }, m.label), h('span', { class: 'mat-key' }, m.key, tag))));
       }
@@ -875,7 +875,7 @@
     if (isPoly) {
       sec.appendChild(h('div', { class: 'info-line' }, '多边形顶点：', h('b', null, obj.polygon.length + ' 个'), ' · 选择工具下拖动顶点；双击边加点，Alt+点顶点删点'));
     } else if (isPoint) {
-      sec.appendChild(h('div', { class: 'info-line' }, '点对象：选择工具下直接拖动移动（开启吸附时落到瓦片中心）'));
+      sec.appendChild(h('div', { class: 'info-line' }, '点对象：选择工具下直接拖动移动（自由坐标，1px 精度）'));
     }
 
     // 其余自定义属性（上面专用表单已覆盖的字段不重复列出）
@@ -897,15 +897,15 @@
     row.appendChild(field('图层名', strInput(layer.name || '', (v) => { layer.name = v; })));
     if (layer.kind === 'tile') {
       const mat = layer.mat ? db.materials.get(layer.mat) : null;
-      const options = [{ value: '', label: '（空 / 未指定）' }].concat(db.materialList.filter((m) => !m.hidden || m.key === layer.mat).map((m) => ({ value: m.key, label: m.label + '  (' + m.key + ')' })));
+      const options = [{ value: '', label: '（空 / 未指定）' }].concat(db.materialList.filter((m) => (!m.hidden && m.complete) || m.key === layer.mat).map((m) => ({ value: m.key, label: m.label + '  (' + m.key + ')' })));
       row.appendChild(field('材质', selectInput(layer.mat || '', options, (v) => { layer.mat = v || null; }, true)));
       sec.appendChild(row);
       if (mat) {
         const role = DOC().matRole(mat);
         sec.appendChild(h('div', { class: 'info-line' }, '绘制方式：', h('b', null, role === 'ground' ? '地面材质' : role === 'overlay' ? (DOC().isErodeMat(mat) ? '叠层材质（侵蚀描边）' : '叠层材质（无描边）') : '墙体材质'),
-          role === 'ground' ? ' · 铺底，变体 ' + mat.variants.length + ' 种 · 涂抹时清掉该 ¼ 格上方图层（从墙体中抠出地面）'
-          : role === 'overlay' ? ' · 叠加在表面，不清除下方墙体/水体 · ¼ 格编辑（桥等整格材质按整格放置）'
-          : ' · ¼ 格精细编辑（半格 / 三格 / 单角由 ¼ 格表决定）· 涂抹时替换同 ¼ 格其它墙体，地面层保留当底板'));
+          role === 'ground' ? ' · 铺底，变体 ' + mat.variants.length + ' 种 · 涂抹时清掉该偏移格上方图层（从墙体中抠出地面）'
+          : role === 'overlay' ? ' · 叠加在表面，不清除下方墙体/水体 · 偏移格编辑（桥等整格材质按整格放置）'
+          : ' · 偏移格精细编辑（半格 / 三格 / 单角由 ¼ 格表决定）· 涂抹时替换同象限其它墙体，地面层保留当底板'));
       }
       sec.appendChild(h('label', { class: 'check-field' }, checkInput(layer.visible !== false, (v) => { layer.visible = v; }), 'visible（隐藏后不渲染、不参与碰撞）'));
       sec.appendChild(h('label', { class: 'check-field' }, checkInput(DOC().getProp(layer, 'collisions') !== false, (v) => {
@@ -973,8 +973,8 @@
     if (cur && cur.x != null) {
       const tx = Math.floor(cur.x / appDoc.tilewidth), ty = Math.floor(cur.y / appDoc.tileheight);
       const inMap = tx >= 0 && ty >= 0 && tx < appDoc.width && ty < appDoc.height;
-      const qx = Math.floor(cur.x / (appDoc.tilewidth / 2)), qy = Math.floor(cur.y / (appDoc.tileheight / 2));
-      els.stCoord.innerHTML = '瓦片 <b>(' + tx + ', ' + ty + ')</b> · ¼ 格 <b>(' + qx + ', ' + qy + ')</b> · 世界 <b>(' + Math.round(cur.x) + ', ' + Math.round(cur.y) + ')</b>' + (inMap ? '' : ' · 图外');
+      const ox = Math.round(cur.x / appDoc.tilewidth), oy = Math.round(cur.y / appDoc.tileheight);
+      els.stCoord.innerHTML = '瓦片 <b>(' + tx + ', ' + ty + ')</b> · 偏移格 <b>(' + ox + ', ' + oy + ')</b> · 世界 <b>(' + Math.round(cur.x) + ', ' + Math.round(cur.y) + ')</b>' + (inMap ? '' : ' · 图外');
     } else els.stCoord.textContent = '把光标移到地图上查看坐标';
     const TOOL_NAMES = { select: '选择', brush: '画笔', eraser: '橡皮', rect: '矩形', bucket: '油漆桶', picker: '吸管', pan: '平移', 'create-rect': '拖拽创建', 'create-point': '点击创建', 'create-poly': '画生成区多边形' };
     const layer = app.getActiveTileLayer ? app.getActiveTileLayer() : null;
@@ -982,11 +982,11 @@
     let toolTxt = '工具：' + (TOOL_NAMES[app.state.tool] || app.state.tool);
     if (mat && ['brush', 'eraser', 'rect'].includes(app.state.tool)) {
       const role = DOC().matRole(mat);
-      toolTxt += ' · 材质：' + mat.label + '（' + layer.name + '）· ' + (role === 'ground' ? '地面 → 涂抹即抠出该 ¼ 格上方图层' : role === 'overlay' ? '叠层 → 叠加在表面（不清下方）' : '墙体 → ¼ 格编辑（替换同 ¼ 格其它墙体）') + (app.state.brushSize > 1 ? ' · 笔刷 ' + app.state.brushSize + '×' + app.state.brushSize + ' ¼ 格' : '');
+      toolTxt += ' · 材质：' + mat.label + '（' + layer.name + '）· ' + (role === 'ground' ? '地面 → 涂抹即抠出该偏移格上方图层' : role === 'overlay' ? '叠层 → 叠加在表面（不清下方）' : '墙体 → 偏移格编辑（替换同象限其它墙体）') + (app.state.brushSize > 1 ? ' · 笔刷 ' + app.state.brushSize + '×' + app.state.brushSize + ' 格' : '');
     } else if (mat && app.state.tool === 'bucket') toolTxt += ' · 填充为：' + mat.label + '（' + (DOC().matRole(mat) === 'ground' ? '地面' : DOC().matRole(mat) === 'overlay' ? '叠层' : '墙体') + '）';
     if (app.state.tool === 'create-poly') { const n = app.state.polyPts ? app.state.polyPts.length : 0; toolTxt += ' · 已画 ' + n + ' 个节点（点回第一个节点 / 双击 / Enter 闭合，Backspace 撤销上一点，Esc 取消）'; }
     else if (app.state.pendingAdd === 'smart') toolTxt += ' · 拖拽矩形框选可站立 ¼ 格（材质：' + (app.state.smart && app.state.smart.matKey ? ((app.db.materials.get(app.state.smart.matKey) || {}).label || app.state.smart.matKey) : '任意') + '，Esc 取消）';
-    else if (app.state.pendingAdd === 'deco' && app.state.decoTile) toolTxt += ' · 放置装饰「' + app.state.decoTile.name + '」：点击地图放置（Alt 不吸附网格，Esc 结束）';
+    else if (app.state.pendingAdd === 'deco' && app.state.decoTile) toolTxt += ' · 放置装饰「' + app.state.decoTile.name + '」：点击地图放置（自由坐标，Esc 结束）';
     else if (app.state.pendingAdd) toolTxt += ' · 正在创建：' + (TYPE_NAMES[app.state.pendingAdd] || app.state.pendingAdd) + '（Esc 取消）';
     els.stTool.textContent = toolTxt;
     els.stZoom.textContent = '缩放 ' + (app.view.zoom * 100).toFixed(app.view.zoom < 0.1 ? 1 : 0) + '%（一格 ' + Math.round(appDoc.tilewidth * app.view.zoom) + 'px）';

@@ -19,13 +19,13 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     await b.mouse('mouseReleased', btn.x, btn.y, { buttons: 0 });
     await b.waitFor('!!window.__editor.db && window.__editor.meta', 30000);
     log('db loaded by real click:', await b.eval(`!!__editor.db`));
-    // 选沙地作为地板（部分材质但能整格铺）
+    // 选草地作为地板（完整地面材质；非完整材质不再出现在下拉里）
     const floorOpts = await b.eval(`Array.from(document.getElementById('newFloor').options).map(o=>o.value).join(',')`);
     log('floor options:', floorOpts);
-    await b.eval(`(function(){ document.getElementById('newName').value='desert_test'; document.getElementById('newW').value='8'; document.getElementById('newH').value='6'; document.getElementById('newFloor').value='desert'; document.getElementById('newWall').value=''; document.getElementById('btnCreate').click(); })()`);
-    await b.waitFor(`!!(__editor.doc && __editor.doc.name==='desert_test') && document.getElementById('busy').classList.contains('hidden')`, 20000);
-    const exp = await b.eval(`(async function(){ const tmj=await __editor.buildTmj(); const l=tmj.layers.find(x=>x.name==='desert'); const DOC=ME.DOC; const bytes=DOC.b64ToBytes(l.data); const raw=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); const v=new DataView(raw.buffer); const names={}; for(let i=0;i<v.byteLength/4;i++){ const t=__editor.db.tileFromGid(v.getUint32(i*4,true),1); if(t) names[t.tile.name]=(names[t.tile.name]||0)+1; } return JSON.stringify(names); })()`);
-    log('desert floor exported tiles:', exp);
+    await b.eval(`(function(){ document.getElementById('newName').value='floor_test'; document.getElementById('newW').value='8'; document.getElementById('newH').value='6'; document.getElementById('newFloor').value='grass'; document.getElementById('newWall').value=''; document.getElementById('btnCreate').click(); })()`);
+    await b.waitFor(`!!(__editor.doc && __editor.doc.name==='floor_test') && document.getElementById('busy').classList.contains('hidden')`, 20000);
+    const exp = await b.eval(`(async function(){ const tmj=await __editor.buildTmj(); const l=tmj.layers.find(x=>x.name==='grass'); const DOC=ME.DOC; const bytes=DOC.b64ToBytes(l.data); const raw=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); const v=new DataView(raw.buffer); const names={}; for(let i=0;i<v.byteLength/4;i++){ const t=__editor.db.tileFromGid(v.getUint32(i*4,true),1); if(t) names[t.tile.name]=(names[t.tile.name]||0)+1; } return JSON.stringify(names); })()`);
+    log('grass floor exported tiles:', exp);
     log('doc stack:', await b.eval(`__editor.doc.stack.map(l=>l.kind+':'+l.name).join(' | ')`));
     await sleep(200);
     await b.screenshot(path.join(OUT, '16-desert-new.png'));

@@ -1,4 +1,4 @@
-// test/test8.js — ¼ 格编辑 / 墙-陆 ¼ 格接壤 / 油漆桶 / 撤销 / 保存重开
+// test/test8.js — 偏移格编辑（1 瓦片大小、偏移半格）/ 墙-陆偏移格接壤 / 油漆桶 / 撤销 / 保存重开
 'use strict';
 const path = require('path');
 const fs = require('fs');
@@ -27,60 +27,52 @@ const SAVE = path.join(__dirname, 'out_test8.tmj');
     await sleep(250);
     await b.screenshot(path.join(OUT, '31-newmap-solid-wall.png'));
 
-    // 点击工具：点瓦片内第 (lx,ly) 个 ¼ 格（0/1 = 左/上 或 右/下）
-    await b.eval(`window.__qp = function(tx,ty,lx,ly){ const R=ME.Render, cv=R.canvas, r=cv.getBoundingClientRect(), d=__editor.doc; const s=R.worldToScreen((tx*2+lx+0.5)*256,(ty*2+ly+0.5)*256); return {x:r.left+s.x, y:r.top+s.y}; };`);
-    async function clickQ(tx, ty, lx, ly, right) {
-      const p = await b.eval(`window.__qp(${tx},${ty},${lx},${ly})`);
+    // 点击工具：偏移格 (cx,cy) 中心 = 瓦片角点 (cx*tw, cy*th)
+    await b.eval(`window.__cp = function(cx,cy){ const R=ME.Render, cv=R.canvas, r=cv.getBoundingClientRect(), d=__editor.doc; const s=R.worldToScreen(cx*d.tilewidth, cy*d.tileheight); return {x:r.left+s.x, y:r.top+s.y}; };`);
+    async function clickCell(cx, cy, right) {
+      const p = await b.eval(`window.__cp(${cx},${cy})`);
       const btn = right ? 'right' : 'left';
       await b.mouse('mouseMoved', p.x, p.y, {});
       await b.mouse('mousePressed', p.x, p.y, { button: btn, buttons: right ? 2 : 1 });
       await b.mouse('mouseReleased', p.x, p.y, { button: btn, buttons: 0 });
-      await sleep(35);
+      await sleep(40);
     }
     const tileAt = (layerName, tx, ty) => b.eval(`(function(){ const d=__editor.doc, l=d.stack.find(x=>x.name===${JSON.stringify(layerName)}); const t=ME.DOC.layerTileAt(d, __editor.db, l, ${tx}, ${ty}); return t ? __editor.db.tilesById.get(t.tileId).name + (t.flags?'#'+t.flags:'') : 'null'; })()`);
     const patAt = (layerName, tx, ty) => b.eval(`(function(){ const d=__editor.doc, l=d.stack.find(x=>x.name===${JSON.stringify(layerName)}); return l.pat[${ty}*d.width+${tx}]; })()`);
 
-    // 1) 草地（默认选中）单 ¼ 格抠洞：在 (5,4) 抠掉 TL 一个 ¼ 格
+    // 1) 草地（默认选中）偏移格 (5,4)：清掉四周 4 个瓦片各 1 个象限 → (5,4)=TL 缺 → 7
     await b.eval(`__editor.setTool('brush'); __editor.setBrushSize(1);`);
-    await clickQ(5, 4, 0, 0);
-    check('carve single ¼ ground → dirt pat 7, tile 3-quad', (await patAt('dirt', 5, 4)) === 7 && /dirt_tri/.test(await tileAt('dirt', 5, 4)), await patAt('dirt', 5, 4) + ' ' + await tileAt('dirt', 5, 4));
-    // 再把另外 3 个 ¼ 格也抠掉 → 整格变草地
-    await clickQ(5, 4, 1, 0); await clickQ(5, 4, 0, 1); await clickQ(5, 4, 1, 1);
-    check('carve all 4 ¼ → tile becomes grass', (await patAt('dirt', 5, 4)) === 0 && /grass/.test(await tileAt('grass', 5, 4)), await patAt('dirt', 5, 4));
+    await clickCell(5, 4);
+    const q1 = await b.eval(`(function(){ const d=__editor.doc, l=d.stack.find(x=>x.name==='dirt'); return [l.pat[4*d.width+5], l.pat[4*d.width+4], l.pat[3*d.width+4], l.pat[3*d.width+5]].join(','); })()`);
+    check('offset cell carves 4 quadrants (TL/TR/BR/BL → 7,11,13,14)', q1 === '7,11,13,14', q1);
+    check('wall resolves to 3-quadrant tile', /dirt_tri/.test(await tileAt('dirt', 5, 4)), await tileAt('dirt', 5, 4));
 
-    // 2) 2×2 ¼ 格笔刷（= 1 个瓦片）：在 (8,3) 点一下抠掉整格
+    // 2) 围住瓦片 (5,4) 的 4 个偏移格都抠掉 → 整格变草地
+    await clickCell(6, 4); await clickCell(6, 5); await clickCell(5, 5);
+    check('4 offset cells around tile → tile fully grass', (await patAt('dirt', 5, 4)) === 0 && /grass/.test(await tileAt('grass', 5, 4)), await patAt('dirt', 5, 4));
+
+    // 3) 2×2 偏移格笔刷：在 (8,3) 点一下覆盖 4 个偏移格 = 正好围住瓦片 (8,3)
     await b.eval(`__editor.setBrushSize(2); __editor.setTool('brush');`);
-    await clickQ(8, 3, 1, 1);   // 光标落在瓦片中心，2×2 对齐整瓦片
-    check('2×2 ¼ brush carves exactly one tile', (await patAt('dirt', 8, 3)) === 0, await patAt('dirt', 8, 3));
+    await clickCell(8, 3);
+    check('2×2 offset brush carves tile (8,3) fully', (await patAt('dirt', 8, 3)) === 0, await patAt('dirt', 8, 3));
+    await b.eval(`__editor.setBrushSize(1);`);
 
-    // 3) 选泥土墙：在刚抠出的格 (5,4) 补回 TL 一个 ¼ 格
-    await b.eval(`__editor.selectMaterial('dirt'); __editor.setBrushSize(1); __editor.setTool('brush');`);
-    await clickQ(5, 4, 0, 0);
-    check('repaint wall single ¼ → pat 8', (await patAt('dirt', 5, 4)) === 8 && /dirt_tl/.test(await tileAt('dirt', 5, 4)), await patAt('dirt', 5, 4) + ' ' + await tileAt('dirt', 5, 4));
+    // 4) 选泥土墙：在刚抠出的偏移格 (5,4) 补回一个偏移格（4 个象限）
+    await b.eval(`__editor.selectMaterial('dirt'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
+    await clickCell(5, 4);
+    const q2 = await b.eval(`(function(){ const d=__editor.doc, l=d.stack.find(x=>x.name==='dirt'); const p=(x,y)=>l.pat[y*d.width+x]; return [(p(5,4)&8)?8:0,(p(4,4)&4)?4:0,(p(4,3)&2)?2:0,(p(5,3)&1)?1:0].join(','); })()`);
+    check('repaint wall offset cell sets 4 quadrants (8,4,2,1)', q2 === '8,4,2,1', q2);
     await b.eval(`__editor.undo()`);
     check('undo restores ¼ table', (await patAt('dirt', 5, 4)) === 0, await patAt('dirt', 5, 4));
 
-    // 4) 油漆桶（¼ 格连通）：泥土桶点草地 (5,4) → 连通草地全填成泥土墙；再撤销
+    // 5) 油漆桶（¼ 格连通）：泥土桶点草地 → 连通草地全填成泥土墙；再撤销
     await b.eval(`__editor.selectMaterial('dirt'); __editor.setTool('bucket');`);
     const before = await b.eval(`(function(){ const l=__editor.doc.stack.find(x=>x.name==='dirt'); let n=0; for(const p of l.pat) if(p) n++; return n; })()`);
-    await clickQ(5, 4, 0, 0);
+    await clickCell(5, 4);
     const after = await b.eval(`(function(){ const l=__editor.doc.stack.find(x=>x.name==='dirt'); let n=0; for(const p of l.pat) if(p) n++; return n; })()`);
     check('dirt bucket refills connected ground', after > before, before + ' → ' + after);
     await b.eval(`__editor.undo()`);
     check('undo bucket', (await b.eval(`(function(){ const l=__editor.doc.stack.find(x=>x.name==='dirt'); let n=0; for(const p of l.pat) if(p) n++; return n; })()`)) === before);
-
-    // 5) 地面材质（草地）抠一圈环，再桶点环内只清环内
-    await b.eval(`__editor.selectMaterial('grass'); __editor.setTool('brush'); __editor.setBrushSize(2);`);
-    for (let tx = 1; tx <= 5; tx++) { await clickQ(tx, 1, 1, 1); await clickQ(tx, 5, 1, 1); }
-    for (let ty = 2; ty <= 4; ty++) { await clickQ(1, ty, 1, 1); await clickQ(5, ty, 1, 1); }
-    const ringBefore = await b.eval(`(function(){ const l=__editor.doc.stack.find(x=>x.name==='dirt'); let n=0; for(const p of l.pat) if(p) n++; return n; })()`);
-    await b.eval(`__editor.setTool('bucket');`);
-    await clickQ(3, 3, 0, 0);
-    const ringAfter = await b.eval(`(function(){ const l=__editor.doc.stack.find(x=>x.name==='dirt'); let n=0; for(const p of l.pat) if(p) n++; return n; })()`);
-    check('grass bucket inside ring only clears interior', ringAfter === ringBefore - 9, ringBefore + ' → ' + ringAfter);
-    await b.eval(`__editor.undo()`);
-    await sleep(120);
-    await b.screenshot(path.join(OUT, '33-carved-with-bucket.png'));
 
     // 6) 保存 + 重新打开
     await b.eval(`(function(){ __editor.doc.path=${JSON.stringify(SAVE)}; __editor.saveDoc(); })()`);
@@ -89,7 +81,7 @@ const SAVE = path.join(__dirname, 'out_test8.tmj');
     log('saved layers:', saved.layers.map((l) => l.name + ':' + l.type).join(','));
     await b.eval(`__editor.openMap(${JSON.stringify(SAVE)}, 'out_test8')`);
     await b.waitFor(`!!(__editor.doc && __editor.doc.name==='out_test8') && document.getElementById('busy').classList.contains('hidden')`, 20000);
-    check('reopened keeps ¼ edits', (await patAt('dirt', 8, 3)) === 0 && (await patAt('dirt', 5, 4)) === 0, await patAt('dirt', 8, 3) + ',' + await patAt('dirt', 5, 4));
+    check('reopened keeps offset-cell edits', (await patAt('dirt', 8, 3)) === 0 && (await patAt('dirt', 5, 4)) === 0, await patAt('dirt', 8, 3) + ',' + await patAt('dirt', 5, 4));
 
     // 7) 打开 garden 看新默认层与显示
     await b.eval(`__editor.doc.dirty=false; __editor.openMap('static/maps/garden.tmj','garden')`);

@@ -492,6 +492,167 @@
   }
   function popcount4(p) { let n = 0; for (let b = 1; b < 16; b <<= 1) if (p & b) n++; return n; }
 
+
+  // ---------- 偏移格（唯一编辑单位）：1 个瓦片大小、中心在瓦片角点 (cx*tw, cy*th) ----------
+  // cx∈[0,W], cy∈[0,H]；每个偏移格覆盖四周 4 个瓦片各 1 个象限：
+  //   TL(8) of (cx,cy)、TR(4) of (cx-1,cy)、BR(2) of (cx-1,cy-1)、BL(1) of (cx,cy-1)
+  // 地图边界的偏移格只有落在图内的部分（不足一格），照常编辑。
+  function offsetQuads(doc, cx, cy) {
+    const W = doc.width, H = doc.height, out = [];
+    if (cx < 0 || cy < 0 || cx > W || cy > H) return out;
+    if (cx < W && cy < H) out.push({ tx: cx, ty: cy, bit: 8 });
+    if (cx > 0 && cy < H) out.push({ tx: cx - 1, ty: cy, bit: 4 });
+    if (cx > 0 && cy > 0) out.push({ tx: cx - 1, ty: cy - 1, bit: 2 });
+    if (cx < W && cy > 0) out.push({ tx: cx, ty: cy - 1, bit: 1 });
+    return out;
+  }
+  // 该材质能表示 np 的最多象限子集（部分图案叠层用，避免落到不存在的瓦片）
+  function bestSubsetPat(mat, np) {
+    let best = 0, bestN = -1;
+    if (mat && mat.patterns) {
+      for (const p of mat.patterns.keys()) {
+        if ((p & np) !== p) continue;
+        let n = 0;
+        for (const b of [8, 4, 2, 1]) if (p & b) n++;
+        if (n > bestN) { bestN = n; best = p; }
+      }
+    }
+    return best;
+  }
+
+  // 画 / 擦一个偏移格（1 瓦片大小、偏移半个瓦片；地图边界不足一格时只处理图内象限）。
+  // 按材质角色处理同象限的其它图层，整格原子生效（任一象限非法 → 整格跳过）：
+  //   · ground  地面：清掉这 4 个象限上方所有图层 + 把覆盖到的瓦片铺上地面（从墙体中抠出偏移格形状的地面）
+  //   · wall    墙体：置这 4 个象限为墙体 + 清掉其它非地面图层的同象限（地面保留当底板）
+  //   · overlay 叠层：置这 4 个象限 + 清掉上方叠层同象限；只有整格瓦片的材质（桥/入口）落在光标所在瓦片整格放置
+  // 橡皮擦当前图层的这 4 个象限（地面 / 整格叠层整格擦除）。
+  // coarseTile = 光标所在瓦片 {tx,ty}（地面 / 整格叠层整格操作用）。
+  // 返回 'ok' | 'noop' | 'diag'（会形成对角图案）| 'nomatch'（该材质没有对应图案的瓦片）
+  function paintOffsetCell(doc, db, layer, cx, cy, val, variant, outCells, coarseTile) {
+    if (!layer || layer.kind !== 'tile' || !layer.mat) return 'noop';
+    const W = doc.width, H = doc.height;
+    if (cx < 0 || cy < 0 || cx > W || cy > H) return 'noop';
+    const mat = db.materials.get(layer.mat);
+    if (!mat) return 'noop';
+    const role = matRole(mat);
+    const idx = doc.stack.indexOf(layer);
+    const qs = offsetQuads(doc, cx, cy);
+    if (!qs.length) return 'noop';
+    const ct = coarseTile || { tx: Math.min(W - 1, Math.max(0, Math.floor(cx))), ty: Math.min(H - 1, Math.max(0, Math.floor(cy))) };
+    const cti = ct.ty * W + ct.tx;
+
+    // 只有整格瓦片的叠层（桥 / 入口等）：按整格放置 / 擦除（落在光标所在瓦片）
+    if (role === 'overlay' && isFullOnlyMat(mat)) {
+      if (val) {
+        const dirty = paintMaterial(doc, db, layer, ct.tx, ct.ty, variant);
+        if (!dirty) return 'noop';
+        if (outCells) for (const ci of dirty) outCells.add(ci);
+        return 'ok';
+      }
+      const plan = new Map();
+      plan.set(layer.id, { layer, ci: cti, pat: 0 });
+      const cells = new Set();
+      if (!applyPlan(doc, plan, cells)) return 'noop';
+      if (outCells) for (const c of cells) outCells.add(c);
+      return 'ok';
+    }
+
+    // 地面：整格铺底；涂抹 = 清掉这 4 个象限上方图层，并保证被覆盖的瓦片铺有地面
+    if (role === 'ground') {
+      const plan = new Map();
+      if (!val) {
+        plan.set(layer.id, { layer, ci: cti, pat: 0 });
+        const cells = new Set();
+        if (!applyPlan(doc, plan, cells)) return 'noop';
+        if (outCells) for (const c of cells) outCells.add(c);
+        return 'ok';
+      }
+      const put = (l, ci, np) => plan.set(l.id + ':' + ci, { layer: l, ci, pat: np });
+      const cur = (l, ci) => { const e = plan.get(l.id + ':' + ci); return e ? e.pat : basePat(doc, db, l, ci); };
+      const clearAt = (l, ci, bit, tx, ty) => {
+        const bp = cur(l, ci);
+        if (!(bp & bit)) return;
+        let np = bp & ~bit;
+        if (np === 5 || np === 10 || (np && !matHasPat(db.materials.get(l.mat), np))) np = trimAfterClear(doc, db, l, ci, np, tx, ty);
+        put(l, ci, np);
+      };
+      for (const q of qs) {
+        const ci = q.ty * W + q.tx;
+        const bp = cur(layer, ci);
+        const cand = bp | q.bit;
+        let np = (cand !== 5 && cand !== 10 && matHasPat(mat, cand)) ? cand : (matHasPat(mat, 15) ? 15 : cand);
+        if (!matHasPat(mat, np)) return 'nomatch';
+        put(layer, ci, np);
+        for (let i = idx + 1; i < doc.stack.length; i++) {
+          const l = doc.stack[i];
+          if (l.kind !== 'tile' || !l.mat) continue;
+          clearAt(l, ci, q.bit, q.tx, q.ty);
+        }
+      }
+      const cells = new Set();
+      if (!applyPlan(doc, plan, cells)) return 'noop';
+      if (variant != null) for (const q of qs) layer.varTile[q.ty * W + q.tx] = variant & 15;
+      if (outCells) for (const c of cells) outCells.add(c);
+      return 'ok';
+    }
+
+    // 墙体 / 部分图案叠层：4 个象限一起规划、原子生效
+    const plan = new Map();
+    const put = (l, ci, np) => plan.set(l.id + ':' + ci, { layer: l, ci, pat: np });
+    const cur = (l, ci) => { const e = plan.get(l.id + ':' + ci); return e ? e.pat : basePat(doc, db, l, ci); };
+    if (val) {
+      for (const q of qs) {
+        const ci = q.ty * W + q.tx;
+        let np = cur(layer, ci) | q.bit;
+        if (np === 5 || np === 10) return 'diag';
+        if (!matHasPat(mat, np)) {
+          if (role === 'overlay') { np = bestSubsetPat(mat, np); if (!np) return 'nomatch'; }
+          else return 'nomatch';
+        }
+        put(layer, ci, np);
+      }
+      const clearAt = (l, ci, bit, tx, ty) => {
+        const bp = cur(l, ci);
+        if (!(bp & bit)) return;
+        let np = bp & ~bit;
+        if (np === 5 || np === 10 || (np && !matHasPat(db.materials.get(l.mat), np))) np = trimAfterClear(doc, db, l, ci, np, tx, ty);
+        put(l, ci, np);
+      };
+      for (const q of qs) {
+        const ci = q.ty * W + q.tx;
+        if (role === 'wall') {
+          for (let i = 0; i < doc.stack.length; i++) {
+            const l = doc.stack[i];
+            if (l === layer || l.kind !== 'tile' || !l.mat) continue;
+            const lm = db.materials.get(l.mat);
+            if (!lm || matRole(lm) === 'ground') continue;
+            clearAt(l, ci, q.bit, q.tx, q.ty);
+          }
+        } else {
+          for (let i = idx + 1; i < doc.stack.length; i++) {
+            const l = doc.stack[i];
+            if (l.kind !== 'tile' || !l.mat) continue;
+            clearAt(l, ci, q.bit, q.tx, q.ty);
+          }
+        }
+      }
+    } else {
+      for (const q of qs) {
+        const ci = q.ty * W + q.tx;
+        const bp = cur(layer, ci);
+        if (!(bp & q.bit)) continue;
+        let np = bp & ~q.bit;
+        if (np === 5 || np === 10 || (np && !matHasPat(mat, np))) np = trimAfterClear(doc, db, layer, ci, np, q.tx, q.ty);
+        put(layer, ci, np);
+      }
+    }
+    const cells = new Set();
+    if (!applyPlan(doc, plan, cells)) return 'noop';
+    if (val && variant != null) for (const q of qs) layer.varTile[q.ty * W + q.tx] = variant & 15;
+    if (outCells) for (const c of cells) outCells.add(c);
+    return 'ok';
+  }
+
   // 某四分之一格（全局 qx,qy）上「看得见的材质」：最上层可见瓦片层在该象限有占位（或例外瓦片）
   function quadVisibleMat(doc, db, qx, qy) {
     const W = doc.width, cell = (qy >> 1) * W + (qx >> 1);
@@ -696,7 +857,7 @@
     isGroundMat, isWallMat, isOverlayMat, isErodeMat, matRole,
     quadBitOf, layerTileAt, importTmj, exportTmj, exportCellGid,
     createDoc, makeTileLayer, makeObjectLayer,
-    paintQuad, paintMaterial, cellHasMaterial, quadVisibleMat, quadHasMaterial,
+    paintQuad, paintOffsetCell, offsetQuads, paintMaterial, cellHasMaterial, quadVisibleMat, quadHasMaterial,
     quadProvider, tileProvider, bucketFillQuad, bucketFill,
     getProp, setProp, inferType, objectProps,
     snapshotDoc, restoreSnapshot,

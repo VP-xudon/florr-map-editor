@@ -13,7 +13,7 @@
     cursor: null,
     drag: null,
     state: {
-      mode: 'visual', showGrid: true, showObjects: true, showLabels: true, snap: true,
+      mode: 'visual', showGrid: true, showObjects: true, showLabels: true,
       tool: 'brush', brushSize: 1, variantSel: 'rand',
       selLayerId: null, lastTileLayerId: null, selObj: null, hoverObj: null,
       pendingAdd: null, spaceDown: false, polyPts: null, smart: null, decoTile: null,
@@ -706,16 +706,14 @@
       this.state.pendingAdd = 'deco'; this.state.selObj = null; this.state.polyPts = null; this.state.smart = null;
       this.state.tool = 'create-point';
       UI.renderAll(); this.requestRender();
-      UI.toast('放置装饰「' + tile.name + '」：在地图上点击放置（可连续点击；Alt 不吸附网格；Esc 结束）');
+      UI.toast('放置装饰「' + tile.name + '」：在地图上点击放置（可连续点击；Esc 结束）');
     },
     placeDecoAt(w, e) {
       const doc = this.doc, db = this.db; if (!doc || !db) return;
       const dt = this.state.decoTile; if (!dt) { UI.toast('请先选择装饰瓦片', 'err'); return; }
       const tile = db.tilesById.get(dt.uid); if (!tile) { UI.toast('装饰瓦片不存在', 'err'); return; }
       const tw = doc.tilewidth || 512, th = doc.tileheight || 512;
-      const sn = this.state.snap && !(e && e.altKey);
-      let x = sn ? Math.round(w.x / tw) * tw : Math.round(w.x);
-      let y = sn ? Math.round(w.y / th) * th : Math.round(w.y);
+      let x = Math.round(w.x), y = Math.round(w.y);
       x = clamp(x, 0, doc.width * tw); y = clamp(y, 0, doc.height * th);
       const entry = db.ensureTilesetEntry ? db.ensureTilesetEntry(doc, tile.tsjRel) : { firstgid: doc.firstgid };
       // Tiled 瓦片对象：x,y = 左下角锚点；默认 1 格大小（doc.tilewidth）
@@ -996,18 +994,18 @@
       if (v === 'rand' || !vars.includes(v)) return vars[(Math.random() * vars.length) | 0];
       return v;
     },
-    brushSize() { return Math.max(1, Math.min(12, this.state.brushSize | 0)); },
-    // ¼ 格笔刷：以光标所在 ¼ 格为中心画 N×N 个 ¼ 格
-    paintQuadBrush(qx, qy, val, layer, outCells, skip) {
+    brushSize() { return Math.max(1, Math.min(7, this.state.brushSize | 0)); },
+    // 偏移格笔刷：以角点 (ox,oy) 为中心画 N×N 个偏移格（每个 = 1 瓦片大小、中心在瓦片角点）
+    paintOffsetBrush(ox, oy, val, layer, outCells, skip, coarseTile) {
       const doc = this.doc, db = this.db;
-      const n = this.brushSize(), off = n >> 1;
+      const n = this.brushSize(), off = (n - 1) >> 1;
       const mat = db.materials.get(layer.mat);
-      const FW = doc.width * 2, FH = doc.height * 2;
+      const W = doc.width, H = doc.height;
       let ok = false;
       for (let dy = 0; dy < n; dy++) for (let dx = 0; dx < n; dx++) {
-        const gx = qx - off + dx, gy = qy - off + dy;
-        if (gx < 0 || gy < 0 || gx >= FW || gy >= FH) continue;
-        const r = DOC.paintQuad(doc, db, layer, gx, gy, val, val ? this.pickVariant(mat) : null, outCells);
+        const gx = ox - off + dx, gy = oy - off + dy;
+        if (gx < 0 || gy < 0 || gx > W || gy > H) continue;
+        const r = DOC.paintOffsetCell(doc, db, layer, gx, gy, val, val ? this.pickVariant(mat) : null, outCells, coarseTile);
         if (r === 'ok') ok = true;
         else if (skip && r === 'diag') skip.diag++;
         else if (skip && r === 'nomatch') skip.nomatch++;
@@ -1026,52 +1024,52 @@
       const doc = this.doc, db = this.db;
       if (!doc || !layer || layer.kind !== 'tile' || !layer.mat) return false;
       if (!db.materials.get(layer.mat)) return false;
-      const qw = doc.tilewidth / 2, qh = doc.tileheight / 2;
-      const qx = Math.floor(w.x / qw), qy = Math.floor(w.y / qh);
-      if (qx < 0 || qy < 0 || qx >= doc.width * 2 || qy >= doc.height * 2) return false;
+      const tw = doc.tilewidth, th = doc.tileheight;
+      const ox = Math.round(w.x / tw), oy = Math.round(w.y / th);
+      if (ox < 0 || oy < 0 || ox > doc.width || oy > doc.height) return false;
       if (!this._skip) this._skip = { diag: 0, nomatch: 0 };
+      const coarseTile = { tx: clamp(Math.floor(w.x / tw), 0, doc.width - 1), ty: clamp(Math.floor(w.y / th), 0, doc.height - 1) };
       const cells = new Set();
-      this.paintQuadBrush(qx, qy, erase ? 0 : 1, layer, cells, this._skip);
+      this.paintOffsetBrush(ox, oy, erase ? 0 : 1, layer, cells, this._skip, coarseTile);
       if (cells.size) { this._rev++; doc.dirty = true; Render.invalidateCells(doc, db, [...cells]); return true; }
       return false;
     },
     strokeTo(w, d) {
       const layer = d.layer; if (!layer || !layer.mat) return;
       const doc = this.doc;
-      const qw = doc.tilewidth / 2, qh = doc.tileheight / 2;
-      const qx = Math.floor(w.x / qw), qy = Math.floor(w.y / qh);
+      const tw = doc.tilewidth, th = doc.tileheight;
+      const ox = Math.round(w.x / tw), oy = Math.round(w.y / th);
       let changed = false;
-      if (d.lastU && (d.lastU.x !== qx || d.lastU.y !== qy)) {
-        const x0 = d.lastU.x, y0 = d.lastU.y, dx = qx - x0, dy = qy - y0;
+      if (d.lastU && (d.lastU.x !== ox || d.lastU.y !== oy)) {
+        const x0 = d.lastU.x, y0 = d.lastU.y, dx = ox - x0, dy = oy - y0;
         const steps = Math.max(Math.abs(dx), Math.abs(dy));
         for (let i = 1; i < steps; i++) {
           const ux = Math.round(x0 + dx * i / steps), uy = Math.round(y0 + dy * i / steps);
-          if (this.paintAt({ x: (ux + 0.5) * qw, y: (uy + 0.5) * qh }, d.erase, layer)) changed = true;
+          if (this.paintAt({ x: ux * tw, y: uy * th }, d.erase, layer)) changed = true;
         }
       }
       if (this.paintAt(w, d.erase, layer)) changed = true;
-      d.lastU = { x: qx, y: qy };
+      d.lastU = { x: ox, y: oy };
       if (changed) { this.requestRender(); UI.updateDirty(); }
     },
-    // 矩形填充（¼ 格）：拖拽范围覆盖到的 ¼ 格全部处理；只点一下 = 单个 ¼ 格
+    // 矩形填充（偏移格）：拖拽范围覆盖到的偏移格全部处理；只点一下 = 单个偏移格
     applyRect(rect, erase) {
       const layer = this.getActiveTileLayer(); if (!layer || !layer.mat) return;
       const doc = this.doc, db = this.db, mat = db.materials.get(layer.mat); if (!mat) return;
-      const qw = doc.tilewidth / 2, qh = doc.tileheight / 2, FW = doc.width * 2, FH = doc.height * 2;
+      const tw = doc.tilewidth, th = doc.tileheight, W = doc.width, H = doc.height;
       let x0 = Math.min(rect.x0, rect.x1), x1 = Math.max(rect.x0, rect.x1), y0 = Math.min(rect.y0, rect.y1), y1 = Math.max(rect.y0, rect.y1);
-      let qx0, qx1, qy0, qy1;
-      if (x1 - x0 < qw * 0.2 && y1 - y0 < qh * 0.2) {
-        qx0 = qx1 = Math.floor((x0 + x1) / 2 / qw); qy0 = qy1 = Math.floor((y0 + y1) / 2 / qh);
+      let cx0, cx1, cy0, cy1;
+      if (x1 - x0 < tw * 0.2 && y1 - y0 < th * 0.2) {
+        cx0 = cx1 = Math.round((x0 + x1) / 2 / tw); cy0 = cy1 = Math.round((y0 + y1) / 2 / th);
       } else {
-        if (x1 - x0 < 1e-6) x1 = x0 + 1;
-        if (y1 - y0 < 1e-6) y1 = y0 + 1;
-        qx0 = Math.floor(x0 / qw); qx1 = Math.floor((x1 - 1e-6) / qw);
-        qy0 = Math.floor(y0 / qh); qy1 = Math.floor((y1 - 1e-6) / qh);
+        cx0 = Math.ceil(x0 / tw - 0.5); cx1 = Math.floor(x1 / tw + 0.5);
+        cy0 = Math.ceil(y0 / th - 0.5); cy1 = Math.floor(y1 / th + 0.5);
       }
-      qx0 = Math.max(0, qx0); qx1 = Math.min(FW - 1, qx1); qy0 = Math.max(0, qy0); qy1 = Math.min(FH - 1, qy1);
+      cx0 = Math.max(0, cx0); cx1 = Math.min(W, cx1); cy0 = Math.max(0, cy0); cy1 = Math.min(H, cy1);
+      const coarseTile = { tx: clamp(Math.floor((x0 + x1) / 2 / tw), 0, W - 1), ty: clamp(Math.floor((y0 + y1) / 2 / th), 0, H - 1) };
       const cells = new Set(); const skip = { diag: 0, nomatch: 0 };
-      for (let qy = qy0; qy <= qy1; qy++) for (let qx = qx0; qx <= qx1; qx++) {
-        const r = DOC.paintQuad(doc, db, layer, qx, qy, erase ? 0 : 1, erase ? null : this.pickVariant(mat), cells);
+      for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) {
+        const r = DOC.paintOffsetCell(doc, db, layer, cx, cy, erase ? 0 : 1, erase ? null : this.pickVariant(mat), cells, coarseTile);
         if (r === 'diag') skip.diag++; else if (r === 'nomatch') skip.nomatch++;
       }
       this._skip = skip;
@@ -1180,13 +1178,8 @@
       return null;
     },
     dragMoveObject(d, w, e) {
-      const o = d.obj, doc = this.doc, tw = doc.tilewidth, th = doc.tileheight;
-      const sn = this.state.snap && !e.altKey;
-      let nx = d.ox + (w.x - d.startW.x), ny = d.oy + (w.y - d.startW.y);
-      if (sn) {
-        if (this.isPointObj(o)) { nx = (Math.round(nx / tw - 0.5) + 0.5) * tw; ny = (Math.round(ny / th - 0.5) + 0.5) * th; }
-        else { nx = Math.round(nx / tw) * tw; ny = Math.round(ny / th) * th; }
-      } else { nx = Math.round(nx); ny = Math.round(ny); }
+      const o = d.obj, doc = this.doc;
+      const nx = Math.round(d.ox + (w.x - d.startW.x)), ny = Math.round(d.oy + (w.y - d.startW.y));
       if (nx !== o.x || ny !== o.y) { o.x = nx; o.y = ny; this._rev++; doc.dirty = true; this.requestRender(); UI.updateDirty(); }
     },
     dragVertex(d, w, e) {
@@ -1196,9 +1189,8 @@
       if (p.x !== px || p.y !== py) { p.x = px; p.y = py; this._rev++; this.doc.dirty = true; this.requestRender(); UI.updateDirty(); }
     },
     dragResize(d, w, e) {
-      const o = d.obj, tw = this.doc.tilewidth, th = this.doc.tileheight;
-      let wx = w.x, wy = w.y;
-      if (this.state.snap && !e.altKey) { wx = Math.round(wx / tw) * tw; wy = Math.round(wy / th) * th; } else { wx = Math.round(wx); wy = Math.round(wy); }
+      const o = d.obj;
+      const wx = Math.round(w.x), wy = Math.round(w.y);
       let ax, ay;
       if (d.corner === 'nw') { ax = d.ox + d.ow; ay = d.oy + d.oh; }
       else if (d.corner === 'ne') { ax = d.ox; ay = d.oy + d.oh; }
@@ -1221,8 +1213,7 @@
       let nw = o.width || tw, nh = o.height || th;
       if (d.corner === 'ne' || d.corner === 'se') nw = Math.max(8, lx);
       if (d.corner === 'ne' || d.corner === 'nw') nh = Math.max(8, -ly);
-      if (this.state.snap && !e.altKey) { nw = Math.max(8, Math.round(nw / tw) * tw); nh = Math.max(8, Math.round(nh / th) * th); }
-      else { nw = Math.max(8, Math.round(nw)); nh = Math.max(8, Math.round(nh)); }
+      nw = Math.max(8, Math.round(nw)); nh = Math.max(8, Math.round(nh));
       if (o.width !== nw || o.height !== nh) {
         o.width = nw; o.height = nh;
         this._rev++; this.doc.dirty = true; this.requestRender(); UI.updateDirty();
@@ -1230,11 +1221,10 @@
     },
 
     // ---------------- 对象创建 / 删除 ----------------
-    snapRect(rect, snapOn) {
+    snapRect(rect) {
       const doc = this.doc, tw = doc.tilewidth, th = doc.tileheight;
-      let a = Math.min(rect.x0, rect.x1), b = Math.min(rect.y0, rect.y1), c = Math.max(rect.x0, rect.x1), d = Math.max(rect.y0, rect.y1);
-      if (snapOn) { a = Math.floor(a / tw) * tw; b = Math.floor(b / th) * th; c = Math.ceil(c / tw) * tw; d = Math.ceil(d / th) * th; }
-      else { a = Math.round(a); b = Math.round(b); c = Math.round(c); d = Math.round(d); }
+      let a = Math.round(Math.min(rect.x0, rect.x1)), b = Math.round(Math.min(rect.y0, rect.y1));
+      let c = Math.round(Math.max(rect.x0, rect.x1)), d = Math.round(Math.max(rect.y0, rect.y1));
       a = clamp(a, 0, doc.width * tw); c = clamp(c, 0, doc.width * tw); b = clamp(b, 0, doc.height * th); d = clamp(d, 0, doc.height * th);
       if (c - a < 1) c = Math.min(doc.width * tw, a + 1);
       if (d - b < 1) d = Math.min(doc.height * th, b + 1);
@@ -1246,7 +1236,7 @@
       if (Math.abs(r.x1 - r.x0) < tw * 0.2 || Math.abs(r.y1 - r.y0) < th * 0.2) {
         r = { x0: clickW.x - tw, x1: clickW.x + tw, y0: clickW.y - th, y1: clickW.y + th };
       }
-      const s = this.snapRect(r, this.state.snap);
+      const s = this.snapRect(r);
       let layer, obj;
       const poly = [{ x: 0, y: 0 }, { x: s.w, y: 0 }, { x: s.w, y: s.h }, { x: 0, y: s.h }];
       if (kind === 'spawn') {
@@ -1441,8 +1431,7 @@
     finishCreatePoint(kind, w, e) {
       const doc = this.doc, tw = doc.tilewidth, th = doc.tileheight;
       if (kind === 'deco') { this.placeDecoAt(w, e); return; }
-      let x = w.x, y = w.y;
-      if (this.state.snap) { x = (Math.floor(x / tw) + 0.5) * tw; y = (Math.floor(y / th) + 0.5) * th; } else { x = Math.round(x); y = Math.round(y); }
+      let x = Math.round(w.x), y = Math.round(w.y);
       x = clamp(x, 0, doc.width * tw); y = clamp(y, 0, doc.height * th);
       const layer = this.ensureObjectLayer('warps');
       this.beginAction();
@@ -1513,8 +1502,7 @@
       if (tool === 'create-rect') {
         if (btn !== 0) { this.cancelCreate(); return; }
         cv.setPointerCapture(e.pointerId);
-        const tw = this.doc.tilewidth, th = this.doc.tileheight, sn = this.state.snap;
-        const ax = sn ? Math.floor(w.x / tw) * tw : w.x, ay = sn ? Math.floor(w.y / th) * th : w.y;
+        const ax = w.x, ay = w.y;
         this.drag = { mode: 'create-rect', rect: { x0: ax, y0: ay, x1: ax, y1: ay }, startW: w };
         this.requestRender();
         return;
@@ -1613,9 +1601,7 @@
         } else if (d.mode === 'rect') {
           d.rect.x1 = w.x; d.rect.y1 = w.y; this.requestRender();
         } else if (d.mode === 'create-rect') {
-          const tw = this.doc.tilewidth, th = this.doc.tileheight;
-          if (this.state.snap && !e.altKey) { d.rect.x1 = Math.round(w.x / tw) * tw; d.rect.y1 = Math.round(w.y / th) * th; }
-          else { d.rect.x1 = w.x; d.rect.y1 = w.y; }
+          d.rect.x1 = w.x; d.rect.y1 = w.y;
           this.requestRender();
         } else if (d.mode === 'object-move') {
           this.dragMoveObject(d, w, e);
