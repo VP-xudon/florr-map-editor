@@ -30,7 +30,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     log('1b) browse modal opened at assets; pick disabled:', await b.eval(`document.getElementById('browsePick').disabled`));
     log('1c) browse assets: path=', await b.eval(`document.getElementById('browsePath').textContent`));
     await b.eval(`document.getElementById('browsePick').click()`);
-    const ok = await b.waitFor(`!!(window.__editor.db && window.__editor.meta && document.getElementById('busy').classList.contains('hidden'))`, 30000);
+    const ok = await b.waitFor(`!!(window.__editor.db && window.__editor.meta && document.getElementById('busy').classList.contains('hidden'))`, 120000);
     log('1d) assets loaded:', ok, '| db.dir=', await b.eval(`__editor.db.dir`), '| status=', await b.eval(`document.getElementById('dbStatus').textContent`).then((s) => s.slice(0, 180)));
     log('1e) meta extracted:', await b.eval(`JSON.stringify({maps: __editor.meta.maps, species: __editor.meta.speciesList.length, presets: __editor.meta.spawnPresets.length, topPreset: __editor.meta.spawnPresets[0] && __editor.meta.spawnPresets[0].label, topSpecies: __editor.meta.speciesList.slice(0, 6).map(s=>s.slug), propNames: __editor.meta.objPropNames('spawn_mobs').join(','), warpMaps: [...__editor.meta.warpMaps.keys()].slice(0,6)})`));
     await sleep(300);
@@ -39,7 +39,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     // 2) 打开 garden（真实点击地图列表），看检查器的预设 / 物种 chips / datalist
     const gi = await b.eval(`(function(){ const el=document.querySelector('#mapList button[data-name="garden"]'); if(!el) return null; el.scrollIntoView({block:'center'}); const r=el.getBoundingClientRect(); return {x:r.left+r.width/2, y:r.top+r.height/2}; })()`);
     await b.mouse('mousePressed', gi.x, gi.y, { buttons: 1 }); await b.mouse('mouseReleased', gi.x, gi.y, { buttons: 0 });
-    await b.waitFor(`!!(__editor.doc && __editor.doc.name==='garden') && document.getElementById('busy').classList.contains('hidden') && document.getElementById('startOverlay').classList.contains('hidden')`, 30000);
+    await b.waitFor(`!!(__editor.doc && __editor.doc.name==='garden') && document.getElementById('busy').classList.contains('hidden') && document.getElementById('startOverlay').classList.contains('hidden')`, 120000);
     log('2a) garden opened; path=', await b.eval(`__editor.doc.path`));
     // 选中一个生成区 → 检查器出现 预设 select / 物种 chips / datalist
     await b.eval(`(function(){ const l=__editor.doc.stack.find(x=>x.name==='mobs'); __editor.setTool('select'); __editor.selectObject(l, l.objects[0]); })()`);

@@ -18,7 +18,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     await b.waitFor(`!!(__editor.doc && __editor.doc.name==='brush_test') && document.getElementById('busy').classList.contains('hidden')`, 20000);
     await b.eval(`(function(){ const R=ME.Render, d=__editor.doc; R.view.zoom=0.12; R.view.x=(d.width*d.tilewidth - R.cssSize().w/0.12)/2; R.view.y=(d.height*d.tileheight - R.cssSize().h/0.12)/2; __editor.requestRender(); })()`);
     await sleep(250);
-    await b.eval(`window.__tp = function(tx,ty){ const R=ME.Render, cv=R.canvas, r=cv.getBoundingClientRect(), d=__editor.doc; const s=R.worldToScreen((tx+0.5)*d.tilewidth,(ty+0.5)*d.tileheight); return {x:r.left+s.x, y:r.top+s.y}; };`);
+    await b.eval(`window.__tp = function(tx,ty){ const R=ME.Render, cv=R.canvas, r=cv.getBoundingClientRect(), d=__editor.doc; const s=R.worldToScreen((tx+0.75)*d.tilewidth,(ty+0.75)*d.tileheight); return {x:r.left+s.x, y:r.top+s.y}; };`);
     async function clickTile(tx, ty, opts) {
       const p = await b.eval(`window.__tp(${tx},${ty})`);
       await b.mouse('mouseMoved', p.x, p.y, {});
@@ -31,12 +31,12 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     // 当前默认：草地（地面）在实心泥土墙上抠洞
     log('initial:', 'grass=' + await gsum('grass'), 'dirt=' + await gsum('dirt'), 'active=' + await b.eval(`__editor.getActiveTileLayer().name`));
 
-    // 1) 大小 2×2（瓦片）：在 (2,2) 抠出 2×2 的地面 → 以 (2,2) 为左上
-    await b.eval(`__editor.setBrushSize(2)`);
+    // 1) 大小 4×4（¼ 格 = 2×2 瓦片）：在 (2,2) 抠出 2×2 的地面 → 以 (2,2) 为左上
+    await b.eval(`__editor.setBrushSize(4)`);
     await clickTile(2, 2);
     log('size2 carve at (2,2): dirt grid=', await gsum('dirt'), '(expect 120-4=116)');
-    // 2) 大小 3×3：在 (6,3) 为中心抠出 3×3 → 覆盖 (5..7, 2..4)
-    await b.eval(`__editor.setBrushSize(3)`);
+    // 2) 大小 6×6（¼ 格 = 3×3 瓦片）：在 (6,3) 为中心抠出 3×3 → 覆盖 (5..7, 2..4)
+    await b.eval(`__editor.setBrushSize(6)`);
     await clickTile(6, 3);
     log('size3 carve at (6,3): dirt grid=', await gsum('dirt'), '(expect 116-9=107)');
     // 3) 拖动 3×3 笔刷：从 (2,6) 拖到 (8,6)
@@ -54,14 +54,14 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     // 4) 撤销回实心墙，重做油漆桶测试：先用地面油漆桶点一下 → 整张墙被抠成草地
     const undoN = await b.eval(`(function(){ let n=0; while(__editor.canUndo() && n<20){ __editor.undo(); n++; } return n; })()`);
     log('undo all steps:', undoN, 'dirt grid=', await gsum('dirt'));
-    await b.eval(`__editor.setBrushSize(1); __editor.selectMaterial('grass'); __editor.setTool('bucket');`);
+    await b.eval(`__editor.setBrushSize(2); __editor.selectMaterial('grass'); __editor.setTool('bucket');`);
     await clickTile(0, 0);
     log('grass bucket on solid wall: dirt grid=', await gsum('dirt'), '(expect 0)', 'provider(5,5)=', await provider(5, 5));
     await b.eval(`__editor.undo()`);
     log('undo grass bucket: dirt grid=', await gsum('dirt'));
 
     // 5) 用地面画笔（草地）画一圈围住 (4..6,3..5) 的「草地环」，让里面 3×3 的泥土与外面断开
-    await b.eval(`__editor.selectMaterial('grass'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
+    await b.eval(`__editor.selectMaterial('grass'); __editor.setTool('brush'); __editor.setBrushSize(2);`);
     for (let ty = 2; ty <= 6; ty++) for (let tx = 3; tx <= 7; tx++) {
       if (tx === 3 || tx === 7 || ty === 2 || ty === 6) await clickTile(tx, ty);
     }
@@ -92,7 +92,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     // 8) 在 garden 上看新光标/材质面板（选中城堡墙）
     await b.eval(`__editor.doc.dirty=false; __editor.openMap('static/maps/garden.tmj','garden')`);
     await b.waitFor(`!!(__editor.doc && __editor.doc.name==='garden') && document.getElementById('busy').classList.contains('hidden')`, 30000);
-    await b.eval(`__editor.selectMaterial('castle'); __editor.setTool('brush'); __editor.setBrushSize(3);`);
+    await b.eval(`__editor.selectMaterial('castle'); __editor.setTool('brush'); __editor.setBrushSize(6);`);
     const gp = await b.eval(`(function(){ const R=ME.Render, cv=R.canvas, r=cv.getBoundingClientRect(); return {x:r.left+r.width*0.5, y:r.top+r.height*0.5}; })()`);
     await b.mouse('mouseMoved', gp.x, gp.y, {});
     await sleep(150);

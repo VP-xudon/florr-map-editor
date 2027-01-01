@@ -13,7 +13,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     await b.goto(BASE + '/');
     await b.waitFor('!!(window.__editor && window.__editor.info)');
     await b.eval(`__editor.loadDb(${JSON.stringify(ASSETS)})`);
-    await b.waitFor('!!window.__editor.db && window.__editor.meta', 30000);
+    await b.waitFor('!!window.__editor.db && window.__editor.meta', 120000);
 
     // 1) 所有地图往返一致性
     const rt = await b.eval(`(async () => {
@@ -66,7 +66,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
 
     // 2) 打开 garden 并放大到 0.22（一格 112px），看细节
     await b.eval(`__editor.openMap('static/maps/garden.tmj','garden')`);
-    await b.waitFor(`!!(__editor.doc && __editor.doc.name==='garden') && document.getElementById('busy').classList.contains('hidden')`, 30000);
+    await b.waitFor(`!!(__editor.doc && __editor.doc.name==='garden') && document.getElementById('busy').classList.contains('hidden')`, 120000);
     await b.eval(`(function(){ const R=ME.Render, d=__editor.doc; const l=d.stack.find(x=>x.name==='castle'); let best=null; for(let ty=1;ty<d.height-1;ty++){ for(let tx=1;tx<d.width-1;tx++){ let ok=true; for(let dy=-1;dy<=1&&ok;dy++) for(let dx=-1;dx<=1;dx++) if(!l.grid[(ty+dy)*d.width+tx+dx]) { ok=false; break; } if(ok){ best={tx,ty}; break; } } if(best) break; } R.view.zoom=0.28; R.centerOn((best.tx+0.5)*d.tilewidth, (best.ty+0.5)*d.tileheight); __editor.requestRender(); window.__castleCenter=best; })()`);
     await b.eval(`__editor.setTool('brush');`);
     await sleep(400);

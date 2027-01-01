@@ -69,24 +69,21 @@
 
       <div id="toolDock" class="tool-dock">
         <button class="tool" data-tool="select" title="选择 / 移动对象（V）"><b>➤</b><span>选择</span></button>
-        <button class="tool on" data-tool="brush" title="画笔（整格）：地面材质 = 从墙体中抠出地面（清掉上方图层）；墙体材质 = 添加墙体并替换同格其它墙体（边缘自动向内侵蚀）；叠层材质（桥/装饰）= 叠加在表面，无描边、不清除下方（B）"><b>✎</b><span>画笔</span></button>
-        <button class="tool" data-tool="eraser" title="橡皮：擦掉当前材质图层在该格的占位，露出下面图层（E）"><b>⌫</b><span>橡皮</span></button>
-        <button class="tool" data-tool="rect" title="矩形填充（整格）：拖拽画，Alt/右键擦（R）"><b>▭</b><span>矩形</span></button>
+        <button class="tool on" data-tool="brush" title="画笔（¼ 格）：地面材质 = 抠出该 ¼ 格上方图层；墙体材质 = 写入墙体并替换同 ¼ 格其它墙体；叠层材质 = 叠加在表面、不清除下方（B）"><b>✎</b><span>画笔</span></button>
+        <button class="tool" data-tool="eraser" title="橡皮：擦掉当前材质图层在该 ¼ 格的占位，露出下面图层（E）"><b>⌫</b><span>橡皮</span></button>
+        <button class="tool" data-tool="rect" title="矩形填充（¼ 格）：拖拽画，Alt/右键擦（R）"><b>▭</b><span>矩形</span></button>
         <button class="tool" data-tool="bucket" title="油漆桶：把连通的同材质区域一次换成当前材质（G）"><b>◐</b><span>油漆桶</span></button>
         <button class="tool" data-tool="picker" title="吸管：取光标处的材质 / 图层（I）"><b>◉</b><span>吸管</span></button>
         <button class="tool" data-tool="pan" title="平移视图：拖动 / 按住空格（H）"><b>✥</b><span>平移</span></button>
       </div>
 
       <div id="brushBar" class="brush-bar">
-        <span class="brush-label" title="整格模式：所有操作都在整格表上，¼ 格表由整格表自动派生（边缘自动向内侵蚀）；偏移格模式：格点相对整格偏移半格，直接编辑 ¼ 格表、没有侵蚀（M 切换）">模式</span>
-        <button class="chip" data-edit="tile" title="整格模式：操作整格表，¼ 表自动派生并侵蚀描边（M 切换）">整格</button>
-        <button class="chip" data-edit="offset" title="偏移格模式：格点偏移半格，直接编辑 ¼ 格表，无自动侵蚀（M 切换）">偏移格</button>
-        <span class="brush-sep"></span>
-        <span class="brush-label" title="笔刷块大小（整格模式单位=瓦片；偏移格模式单位=偏移格）">笔刷大小</span>
-        <button class="chip" data-size="1" title="1×1 瓦片">1×1</button>
-        <button class="chip" data-size="2" title="2×2 瓦片">2×2</button>
-        <button class="chip" data-size="3" title="3×3 瓦片">3×3</button>
-        <button class="chip" data-size="5" title="5×5 瓦片">5×5</button>
+        <span class="brush-label" title="笔刷大小（单位 = ¼ 格：半瓦片宽 × 半瓦片高）">笔刷大小</span>
+        <button class="chip" data-size="1" title="1×1 ¼ 格（单个 ¼ 格，最精细）">1×1</button>
+        <button class="chip" data-size="2" title="2×2 ¼ 格（1 个瓦片大小）">2×2</button>
+        <button class="chip" data-size="4" title="4×4 ¼ 格（2×2 瓦片）">4×4</button>
+        <button class="chip" data-size="6" title="6×6 ¼ 格（3×3 瓦片）">6×6</button>
+        <button class="chip" data-size="8" title="8×8 ¼ 格（4×4 瓦片）">8×8</button>
         <span class="brush-sep"></span>
         <span class="brush-label">变体</span>
         <div id="variantRow" class="variant-row"></div>
@@ -137,7 +134,7 @@
       <div class="start-logo">F</div>
       <div>
         <h1>通用地图编辑器</h1>
-        <p>自选 assets 文件夹 · 整格 / 偏移格双模式 · 自动描边 · 实际效果 / 黑白碰撞 · 完整 tmj（材质图层 / 密道 / 多边形生成区 / 重生点 / 传送门）</p>
+        <p>自选 assets 文件夹 · ¼ 格精细编辑（单张 ¼ 格表）· 实际效果 / 黑白碰撞 · 完整 tmj（材质图层 / 密道 / 多边形生成区 / 重生点 / 传送门）</p>
       </div>
     </div>
 
@@ -185,7 +182,7 @@
             <label>主要墙体材质<select id="newWall" class="input"></select></label>
           </div>
           <button class="btn primary wide" id="btnCreate">创建并开始编辑</button>
-          <p class="step-desc small">新图默认整张铺满所选<b>墙体材质</b>（实心墙）；默认选中的是<b>地面材质</b>（地板材质），直接在墙上涂抹就是把地面从墙体里抠出来，墙体边缘会自动向内侵蚀（半格 / 三格 / 单角平滑）。同时建立生成区 / 重生点 / 传送门图层。</p>
+          <p class="step-desc small">新图默认整张铺满所选<b>墙体材质</b>（实心墙）；默认选中的是<b>地面材质</b>（地板材质），直接在墙上涂抹就是把该 ¼ 格的地面从墙体里抠出来。墙体与陆地、不同种墙体之间都按 ¼ 格（半瓦片宽 × 半瓦片高）精细编辑。同时建立生成区 / 重生点 / 传送门图层。</p>
         </div>
       </div>
     </div>
@@ -202,9 +199,9 @@
         <h3>工具</h3>
         <ul class="keys">
           <li><kbd>V</kbd>选择 / 移动对象</li>
-          <li><kbd>B</kbd>画笔（整格）：选<b>地面材质</b> = 从墙体中抠出地面；选<b>墙体材质</b> = 添加墙体（左键画，右键擦）</li>
-          <li><kbd>E</kbd>橡皮（擦当前材质图层在该格的占位，露出下面图层）</li>
-          <li><kbd>R</kbd>矩形填充（整格；Alt 或右键 = 擦）</li>
+          <li><kbd>B</kbd>画笔（¼ 格）：选<b>地面材质</b> = 抠出该 ¼ 格上方图层；选<b>墙体材质</b> = 写入墙体并替换同 ¼ 格其它墙体（左键画，右键擦）</li>
+          <li><kbd>E</kbd>橡皮（擦当前材质图层在该 ¼ 格的占位，露出下面图层）</li>
+          <li><kbd>R</kbd>矩形填充（¼ 格；Alt 或右键 = 擦）</li>
           <li><kbd>G</kbd>油漆桶：把连通的同材质区域一次换成当前材质</li>
           <li><kbd>I</kbd>吸管</li>
           <li><kbd>H</kbd>平移（任何工具下按住 <kbd>空格</kbd> 或鼠标中键都可以平移）</li>
@@ -225,7 +222,7 @@
           <li><kbd>Delete</kbd> 删除选中对象</li>
           <li><kbd>Esc</kbd> 取消创建 / 取消选择</li>
           <li><kbd>Ctrl</kbd>+<kbd>S</kbd> 保存 tmj，<kbd>Ctrl</kbd>+<kbd>E</kbd> 导出下载</li>
-          <li>笔刷条「笔刷大小」：1×1 / 2×2 / 3×3 / 5×5 瓦片（绿色光标 = 地面 / 抠出，蓝色 = 墙体，红色 = 橡皮）</li>
+          <li>笔刷条「笔刷大小」：1×1 / 2×2 / 4×4 / 6×6 / 8×8 ¼ 格（绿色光标 = 地面 / 抠出，蓝色 = 墙体，金色 = 叠层，红色 = 橡皮）</li>
         </ul>
         <h3>对象</h3>
         <ul class="keys">
@@ -239,11 +236,12 @@
     </div>
 
     <div class="help-foot">
-      <b>整格编辑 · 自动描边：</b>所有绘制都以整格瓦片为单位（没有四分之一格编辑）。<br>
-      <b>地面材质</b>（草地 / 沙地 / 苔草 / 石板路…）整格铺：用地面材质涂抹时，该格置为这种地面并清掉它上方的所有图层——也就是「从墙体中抠出地面」；新图默认整张铺满墙体，默认选中的就是地面材质，直接涂抹即可开凿。<br>
-      <b>墙体材质</b>（城堡 / 泥土 / 水 / 树叶…）整格绘制：渲染与导出时按相邻格自动向内侵蚀描边——每个角只保留「自己 + 两个正交邻格 + 对角邻格都是墙」的角（角落变单格、边变半格、拐角变三格）；1 格厚的细墙自动回退成半格，不会消失。改任意一格，它周围 8 格的描边都会自动重算；涂抹时会把同格其它非地面图层清掉（旧墙体不会残留在新墙体的侵蚀边缘里），地面层保留当底板。<br>
-      <b>叠层材质</b>（桥 / 蚁穴 / 地窖门 / 各种入口…）没有描边：直接整格叠加在最上面，不会清除下方水体或墙体，也不会自动侵蚀。<br>
-      <b>油漆桶：</b>按最上层可见材质找连通区域（整格、四邻接），把整块区域一次性换成当前材质（被墙围住的房间只填内部）。换成地面 → 清掉区域上方所有图层；换成墙体 → 清掉同格所有非地面图层（包括下方的旧墙体，水面上不会残留棕色泥土边）；换成叠层（桥等）→ 只叠加，保留下方水体。油漆桶是点一下填充，不拖动涂抹。
+      <b>¼ 格编辑（唯一编辑模型）：</b>每个材质图层只维护一张 <b>¼ 格表</b>（每个瓦片 4 个象限，一个 ¼ 格 = 半瓦片宽 × 半瓦片高）；画面显示与 tmj 导出都由这张表动态解析成对应图案的瓦片。没有自动侵蚀、也没有模式切换：瓦片显示成什么样完全由你画出的 ¼ 格决定。<br>
+      <b>地面材质</b>（草地 / 沙地 / 苔草 / 石板路…）铺底：用地面材质涂抹时，把该 ¼ 格置为地面并清掉它上方的所有图层——也就是「从墙体中抠出地面」，墙体和陆地可以在 ¼ 格精度上接壤（墙角的半格 / 三格 / 单角都能直接编辑）；没有半格图案的地面材质会自动落成整格。<br>
+      <b>墙体材质</b>（城堡 / 泥土 / 水 / 树叶…）¼ 格精细编辑：涂抹时把该 ¼ 格置为当前墙体并清掉其它非地面图层的该 ¼ 格（地面保留当底板），不同种墙体可以在同一格内按 ¼ 格接壤（例如左上角水、右下角泥土）。<br>
+      <b>叠层材质</b>（桥 / 蚁穴 / 地窖门 / 各种入口 / 树叶 / 藤蔓 / 海草…）叠加在最上面，不清除下方：桥等只有整格瓦片的材质按整格放置；树叶 / 藤蔓 / 海草按 ¼ 格编辑。<br>
+      <b>对角图案限制：</b>同一格只剩左上+右下或右上+左下两个对角象限时，瓦片库没有任何瓦片能表达，这类落笔会整格跳过并提示；先画相邻象限即可。<br>
+      <b>油漆桶：</b>按 ¼ 格连通区域（四邻接）找同材质区域，把整块区域一次性换成当前材质；换成地面 → 清掉上方图层；换成墙体 → 清掉该 ¼ 格非地面图层；换成叠层 → 只叠加，保留下方。油漆桶是点一下填充，不拖动涂抹。
     </div>
   </div>
 </div>
@@ -338,10 +336,10 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="js/db.js?v=1"></script>
-<script src="js/doc.js?v=1"></script>
+<script src="js/doc.js?v=2"></script>
 <script src="js/collision.js?v=1"></script>
-<script src="js/render.js?v=2"></script>
-<script src="js/ui.js?v=3"></script>
-<script src="js/app.js?v=3"></script>
+<script src="js/render.js?v=3"></script>
+<script src="js/ui.js?v=4"></script>
+<script src="js/app.js?v=4"></script>
 </body>
 </html>

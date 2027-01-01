@@ -420,7 +420,6 @@
 
     // ---------------- 文档生命周期 ----------------
     setDoc(doc) {
-      if (!doc.editMode) doc.editMode = 'tile';
       this.doc = doc;
       this.undoStack = []; this.redoStack = []; this._pending = null; this._rev = 0; this.drag = null; this.cursor = null;
       this.state.selObj = null; this.state.hoverObj = null; this.state.pendingAdd = null;
@@ -679,41 +678,7 @@
       if (this.state.pendingAdd) return;
       if (!['brush', 'eraser', 'rect'].includes(this.state.tool)) this.state.tool = 'brush';
     },
-    setBrushSize(n) { this.state.brushSize = Math.max(1, Math.min(7, n | 0)); this.ensureBrushTool(); UI.renderChrome(); UI.updateStatus(); this.requestRender(); },
-    isOffsetMode() { return !!this.doc && (this.doc.editMode || 'tile') === 'offset'; },
-    isOffsetErode(layer) {
-      if (!this.doc || !layer || !layer.mat || !this.isOffsetMode()) return false;
-      const mat = this.db.materials.get(layer.mat);
-      return !!(mat && DOC.isErodeMat(mat));
-    },
-    // 整格模式 ⇄ 偏移格模式：互转整格表与 ¼ 格表
-    setEditMode(mode) {
-      const doc = this.doc; if (!doc || !this.db) return;
-      mode = mode === 'offset' ? 'offset' : 'tile';
-      if ((doc.editMode || 'tile') === mode) return;
-      this.beginAction();
-      DOC.switchMode(doc, this.db, mode);
-      this._rev++; doc.dirty = true;
-      this.drag = null;
-      Render.invalidateAll();
-      this.commitAction();
-      UI.renderAll(); this.requestRender();
-      UI.toast(mode === 'offset'
-        ? '已切到偏移格模式：格点偏移半格，直接编辑 ¼ 格表（无自动侵蚀）'
-        : '已切回整格模式：¼ 格表由整格表自动派生（边缘自动侵蚀）', 'ok');
-    },
-    // 偏移格笔刷：以角点格 (cx,cy) 为锚点画 N×N 个偏移格
-    paintOffsetBrush(cx, cy, val, layer, outCells) {
-      const doc = this.doc, db = this.db;
-      const n = this.brushSize(), off = (n - 1) >> 1;
-      let diag = 0, ok = false;
-      for (let dy = 0; dy < n; dy++) for (let dx = 0; dx < n; dx++) {
-        const r = DOC.paintOffsetCell(doc, db, layer, cx - off + dx, cy - off + dy, val, outCells);
-        if (r === 'diag') diag++; else if (r === 'ok') ok = true;
-      }
-      if (diag) UI.toast('对角图案（只有左上+右下 / 右上+左下）没有对应瓦片，已跳过 ' + diag + ' 个偏移格');
-      return ok;
-    },
+    setBrushSize(n) { this.state.brushSize = Math.max(1, Math.min(12, n | 0)); this.ensureBrushTool(); UI.renderChrome(); UI.updateStatus(); this.requestRender(); },
     setVariant(v) { this.state.variantSel = v; UI.renderVariants(); this.requestRender(); },
     startCreate(kind) {
       if (!this.doc) return;
@@ -1020,7 +985,8 @@
       const p = this.evPos(e);
       const w = Render.screenToWorld(p.sx, p.sy);
       const tw = this.doc.tilewidth, th = this.doc.tileheight;
-      this.cursor = { sx: p.sx, sy: p.sy, x: w.x, y: w.y, wx: w.x, wy: w.y, tx: Math.floor(w.x / tw), ty: Math.floor(w.y / th), ox: Math.round(w.x / tw), oy: Math.round(w.y / th) };
+      const qw = tw / 2, qh = th / 2;
+      this.cursor = { sx: p.sx, sy: p.sy, x: w.x, y: w.y, wx: w.x, wy: w.y, tx: Math.floor(w.x / tw), ty: Math.floor(w.y / th), ox: Math.round(w.x / tw), oy: Math.round(w.y / th), qx: Math.floor(w.x / qw), qy: Math.floor(w.y / qh) };
     },
 
     // ---------------- 绘制原语 ----------------
@@ -1030,134 +996,103 @@
       if (v === 'rand' || !vars.includes(v)) return vars[(Math.random() * vars.length) | 0];
       return v;
     },
-    // 整格画 / 擦一格：
-    //   · 地面材质（草地/沙地…）：不擦除时 = 添加地面 → 该格置为地面材质并清掉上方所有图层（从墙体中抠出地面）
-    //   · 墙体材质（城堡/泥土/水…）：不擦除时 = 添加墙体 → 该格置 1；边缘描边由导出/渲染时自动向内侵蚀
-    //   · 擦除：清掉当前图层在该格的占位（含例外瓦片），露出下面图层
-    paintUnit(tx, ty, erase, layer, outCells) {
+    brushSize() { return Math.max(1, Math.min(12, this.state.brushSize | 0)); },
+    // ¼ 格笔刷：以光标所在 ¼ 格为中心画 N×N 个 ¼ 格
+    paintQuadBrush(qx, qy, val, layer, outCells, skip) {
       const doc = this.doc, db = this.db;
-      if (!doc || !layer || layer.kind !== 'tile' || !layer.mat) return;
-      const mat = db.materials.get(layer.mat); if (!mat) return;
-      if (tx < 0 || ty < 0 || tx >= doc.width || ty >= doc.height) return;
-      let cells = null;
-      if (erase) cells = DOC.paintTile(doc, db, layer, tx, ty, 0, null);
-      else cells = DOC.paintMaterial(doc, db, layer, tx, ty, this.pickVariant(mat));
-      if (cells) for (const ci of cells) outCells.add(ci);
+      const n = this.brushSize(), off = n >> 1;
+      const mat = db.materials.get(layer.mat);
+      const FW = doc.width * 2, FH = doc.height * 2;
+      let ok = false;
+      for (let dy = 0; dy < n; dy++) for (let dx = 0; dx < n; dx++) {
+        const gx = qx - off + dx, gy = qy - off + dy;
+        if (gx < 0 || gy < 0 || gx >= FW || gy >= FH) continue;
+        const r = DOC.paintQuad(doc, db, layer, gx, gy, val, val ? this.pickVariant(mat) : null, outCells);
+        if (r === 'ok') ok = true;
+        else if (skip && r === 'diag') skip.diag++;
+        else if (skip && r === 'nomatch') skip.nomatch++;
+      }
+      return ok;
     },
-    brushSize() { return Math.max(1, Math.min(7, this.state.brushSize | 0)); },
-    // 以 (tx,ty) 为锚点画 N×N 个瓦片（N=1 即单格；偶数尺寸锚点取左上）
-    paintBrushUnit(tx, ty, erase, layer, outCells) {
-      const n = this.brushSize();
-      if (n <= 1) { this.paintUnit(tx, ty, erase, layer, outCells); return; }
-      const off = (n - 1) >> 1;
-      for (let dy = 0; dy < n; dy++) for (let dx = 0; dx < n; dx++) this.paintUnit(tx - off + dx, ty - off + dy, erase, layer, outCells);
+    _toastPaintSkip() {
+      const s = this._skip; this._skip = null;
+      if (!s) return;
+      const parts = [];
+      if (s.diag) parts.push(s.diag + ' 个会变成对角图案（瓦片库没有对应瓦片）');
+      if (s.nomatch) parts.push(s.nomatch + ' 个该材质没有对应图案的瓦片');
+      if (parts.length) UI.toast('已跳过 ' + parts.join('；'));
     },
     paintAt(w, erase, layer) {
       const doc = this.doc, db = this.db;
       if (!doc || !layer || layer.kind !== 'tile' || !layer.mat) return false;
       if (!db.materials.get(layer.mat)) return false;
-      if (this.isOffsetErode(layer)) {
-        const cx = Math.round(w.x / doc.tilewidth), cy = Math.round(w.y / doc.tileheight);
-        if (cx < 0 || cy < 0 || cx > doc.width || cy > doc.height) return false;
-        const cells = new Set();
-        this.paintOffsetBrush(cx, cy, erase ? 0 : 1, layer, cells);
-        if (cells.size) { this._rev++; doc.dirty = true; Render.invalidateCells(doc, db, [...cells]); return true; }
-        return false;
-      }
-      const tx = Math.floor(w.x / doc.tilewidth), ty = Math.floor(w.y / doc.tileheight);
-      if (tx < 0 || ty < 0 || tx >= doc.width || ty >= doc.height) return false;
+      const qw = doc.tilewidth / 2, qh = doc.tileheight / 2;
+      const qx = Math.floor(w.x / qw), qy = Math.floor(w.y / qh);
+      if (qx < 0 || qy < 0 || qx >= doc.width * 2 || qy >= doc.height * 2) return false;
+      if (!this._skip) this._skip = { diag: 0, nomatch: 0 };
       const cells = new Set();
-      this.paintBrushUnit(tx, ty, erase, layer, cells);
-      if (cells.size) {
-        this._rev++; doc.dirty = true;
-        Render.invalidateCells(doc, db, [...cells]);
-        return true;
-      }
+      this.paintQuadBrush(qx, qy, erase ? 0 : 1, layer, cells, this._skip);
+      if (cells.size) { this._rev++; doc.dirty = true; Render.invalidateCells(doc, db, [...cells]); return true; }
       return false;
     },
     strokeTo(w, d) {
       const layer = d.layer; if (!layer || !layer.mat) return;
       const doc = this.doc;
-      if (this.isOffsetErode(layer)) {
-        const ocx = Math.round(w.x / doc.tilewidth), ocy = Math.round(w.y / doc.tileheight);
-        let changed = false;
-        if (d.lastU && (d.lastU.x !== ocx || d.lastU.y !== ocy)) {
-          const x0 = d.lastU.x, y0 = d.lastU.y, dx = ocx - x0, dy = ocy - y0;
-          const steps = Math.max(Math.abs(dx), Math.abs(dy));
-          for (let i = 1; i <= steps; i++) {
-            const ux = Math.round(x0 + dx * i / steps), uy = Math.round(y0 + dy * i / steps);
-            if (this.paintAt({ x: ux * doc.tilewidth, y: uy * doc.tileheight }, d.erase, layer)) changed = true;
-          }
-        }
-        if (this.paintAt(w, d.erase, layer)) changed = true;
-        d.lastU = { x: ocx, y: ocy };
-        if (changed) { this.requestRender(); UI.updateDirty(); }
-        return;
-      }
-      const cx = Math.floor(w.x / doc.tilewidth), cy = Math.floor(w.y / doc.tileheight);
+      const qw = doc.tilewidth / 2, qh = doc.tileheight / 2;
+      const qx = Math.floor(w.x / qw), qy = Math.floor(w.y / qh);
       let changed = false;
-      if (d.lastU && (d.lastU.x !== cx || d.lastU.y !== cy)) {
-        const x0 = d.lastU.x, y0 = d.lastU.y, dx = cx - x0, dy = cy - y0;
+      if (d.lastU && (d.lastU.x !== qx || d.lastU.y !== qy)) {
+        const x0 = d.lastU.x, y0 = d.lastU.y, dx = qx - x0, dy = qy - y0;
         const steps = Math.max(Math.abs(dx), Math.abs(dy));
-        for (let i = 1; i <= steps; i++) {
+        for (let i = 1; i < steps; i++) {
           const ux = Math.round(x0 + dx * i / steps), uy = Math.round(y0 + dy * i / steps);
-          if (this.paintAt({ x: (ux + 0.5) * doc.tilewidth, y: (uy + 0.5) * doc.tileheight }, d.erase, layer)) changed = true;
+          if (this.paintAt({ x: (ux + 0.5) * qw, y: (uy + 0.5) * qh }, d.erase, layer)) changed = true;
         }
       }
       if (this.paintAt(w, d.erase, layer)) changed = true;
-      d.lastU = { x: cx, y: cy };
+      d.lastU = { x: qx, y: qy };
       if (changed) { this.requestRender(); UI.updateDirty(); }
     },
-    // 矩形填充（整格）：拖拽范围覆盖到的瓦片整格处理
+    // 矩形填充（¼ 格）：拖拽范围覆盖到的 ¼ 格全部处理；只点一下 = 单个 ¼ 格
     applyRect(rect, erase) {
       const layer = this.getActiveTileLayer(); if (!layer || !layer.mat) return;
       const doc = this.doc, db = this.db, mat = db.materials.get(layer.mat); if (!mat) return;
-      const tw = doc.tilewidth, th = doc.tileheight;
+      const qw = doc.tilewidth / 2, qh = doc.tileheight / 2, FW = doc.width * 2, FH = doc.height * 2;
       let x0 = Math.min(rect.x0, rect.x1), x1 = Math.max(rect.x0, rect.x1), y0 = Math.min(rect.y0, rect.y1), y1 = Math.max(rect.y0, rect.y1);
-      if (this.isOffsetErode(layer)) {
-        let cx0, cx1, cy0, cy1;
-        if (x1 - x0 < tw * 0.2 && y1 - y0 < th * 0.2) { cx0 = cx1 = Math.round(x0 / tw); cy0 = cy1 = Math.round(y0 / th); }
-        else { cx0 = Math.ceil(x0 / tw - 0.5); cx1 = Math.floor(x1 / tw + 0.5); cy0 = Math.ceil(y0 / th - 0.5); cy1 = Math.floor(y1 / th + 0.5); }
-        cx0 = Math.max(0, cx0); cx1 = Math.min(doc.width, cx1); cy0 = Math.max(0, cy0); cy1 = Math.min(doc.height, cy1);
-        const cells = new Set(); let diag = 0;
-        for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) {
-          const r = DOC.paintOffsetCell(doc, db, layer, cx, cy, erase ? 0 : 1, cells);
-          if (r === 'diag') diag++;
-        }
-        if (diag) UI.toast('对角图案没有对应瓦片，已跳过 ' + diag + ' 个偏移格');
-        if (cells.size) { this._rev++; doc.dirty = true; Render.invalidateCells(doc, db, [...cells]); this.requestRender(); }
-        return;
+      let qx0, qx1, qy0, qy1;
+      if (x1 - x0 < qw * 0.2 && y1 - y0 < qh * 0.2) {
+        qx0 = qx1 = Math.floor((x0 + x1) / 2 / qw); qy0 = qy1 = Math.floor((y0 + y1) / 2 / qh);
+      } else {
+        if (x1 - x0 < 1e-6) x1 = x0 + 1;
+        if (y1 - y0 < 1e-6) y1 = y0 + 1;
+        qx0 = Math.floor(x0 / qw); qx1 = Math.floor((x1 - 1e-6) / qw);
+        qy0 = Math.floor(y0 / qh); qy1 = Math.floor((y1 - 1e-6) / qh);
       }
-      if (x1 - x0 < 1e-6) x1 = x0 + tw * 0.5;
-      if (y1 - y0 < 1e-6) y1 = y0 + th * 0.5;
-      const tx0 = Math.max(0, Math.floor(x0 / tw)), tx1 = Math.min(doc.width - 1, Math.floor((x1 - 1e-6) / tw));
-      const ty0 = Math.max(0, Math.floor(y0 / th)), ty1 = Math.min(doc.height - 1, Math.floor((y1 - 1e-6) / th));
-      const cells = new Set();
-      for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
-        let c;
-        if (erase) c = DOC.paintTile(doc, db, layer, tx, ty, 0, null);
-        else c = DOC.paintMaterial(doc, db, layer, tx, ty, this.pickVariant(mat));
-        if (c) for (const ci of c) cells.add(ci);
+      qx0 = Math.max(0, qx0); qx1 = Math.min(FW - 1, qx1); qy0 = Math.max(0, qy0); qy1 = Math.min(FH - 1, qy1);
+      const cells = new Set(); const skip = { diag: 0, nomatch: 0 };
+      for (let qy = qy0; qy <= qy1; qy++) for (let qx = qx0; qx <= qx1; qx++) {
+        const r = DOC.paintQuad(doc, db, layer, qx, qy, erase ? 0 : 1, erase ? null : this.pickVariant(mat), cells);
+        if (r === 'diag') skip.diag++; else if (r === 'nomatch') skip.nomatch++;
       }
+      this._skip = skip;
+      this._toastPaintSkip();
       if (cells.size) { this._rev++; doc.dirty = true; Render.invalidateCells(doc, db, [...cells]); this.requestRender(); }
     },
     pickAt(w) {
       const doc = this.doc, db = this.db; if (!doc) return;
       const tw = doc.tilewidth, th = doc.tileheight;
-      const tx = Math.floor(w.x / tw), ty = Math.floor(w.y / th);
-      if (tx < 0 || ty < 0 || tx >= doc.width || ty >= doc.height) return;
-      const ci = ty * doc.width + tx;
-      const lx = w.x / tw - tx, ly = w.y / th - ty;
-      const bit = ly < 0.5 ? (lx < 0.5 ? 8 : 4) : (lx < 0.5 ? 1 : 2);
-      const offsetMode = this.isOffsetMode();
+      const qx = Math.floor(w.x / (tw / 2)), qy = Math.floor(w.y / (th / 2));
+      if (qx < 0 || qy < 0 || qx >= doc.width * 2 || qy >= doc.height * 2) return;
+      const tx = qx >> 1, ty = qy >> 1, ci = ty * doc.width + tx, bit = DOC.quadBitOf(qx, qy);
       for (let li = doc.stack.length - 1; li >= 0; li--) {
         const layer = doc.stack[li];
         if (layer.kind !== 'tile' || layer.visible === false || !layer.mat) continue;
         const mat = db.materials.get(layer.mat); if (!mat) continue;
-        let hit;
-        if (layer.extraTiles.has(ci)) hit = true;
-        else if (offsetMode && DOC.isErodeMat(mat)) hit = (layer.pat[ci] & bit) !== 0;
-        else hit = DOC.cellHasMaterial(doc, layer, tx, ty);
+        let hit = false;
+        if (layer.extraTiles.has(ci)) {
+          const t = db.tileFromGid(layer.extraTiles.get(ci), doc);
+          hit = !!(t && (db.transformMask(t.tile.mask, t.flags) & bit));
+        } else hit = (layer.pat[ci] & bit) !== 0;
         if (!hit) continue;
         this.state.selLayerId = layer.id; this.state.lastTileLayerId = layer.id; this.state.selObj = null; this.state.hoverObj = null;
         const v = layer.varTile[ci];
@@ -1169,27 +1104,28 @@
       }
       UI.toast('这里没有可吸取的材质');
     },
-    // 油漆桶：把光标处连通的同材质区域（整格、四邻接）一次性换成当前材质
+    // 油漆桶：把光标所在 ¼ 格的连通同材质区域（四邻接、¼ 格）一次性换成当前材质
     bucketAt(w) {
       const doc = this.doc, db = this.db; if (!doc) return;
       const layer = this.getActiveTileLayer();
       if (!layer || !layer.mat) { UI.toast('先在左侧材质面板选一个材质（或选中一个材质图层）', 'err'); return; }
       if (layer.visible === false) { UI.toast('当前材质图层被隐藏了，先点图层旁的 👁 显示它', 'err'); return; }
       const mat = db.materials.get(layer.mat); if (!mat) return;
-      if (this.isOffsetMode() && DOC.isErodeMat(mat)) { UI.toast('偏移格模式直接编辑 ¼ 格表：请用画笔 / 矩形 / 橡皮；油漆桶只在整格模式下可用', 'err'); return; }
-      const tw = doc.tilewidth, th = doc.tileheight;
-      const tx = Math.floor(w.x / tw), ty = Math.floor(w.y / th);
-      if (tx < 0 || ty < 0 || tx >= doc.width || ty >= doc.height) return;
-      const start = DOC.tileProvider(doc, tx, ty);
+      const qw = doc.tilewidth / 2, qh = doc.tileheight / 2;
+      const qx = Math.floor(w.x / qw), qy = Math.floor(w.y / qh);
+      if (qx < 0 || qy < 0 || qx >= doc.width * 2 || qy >= doc.height * 2) return;
+      const start = DOC.quadProvider(doc, db, qx, qy);
       if (start.key === layer.mat) { UI.toast('这一片已经是「' + mat.label + '」了'); return; }
       this.beginAction();
-      const res = DOC.bucketFill(doc, db, layer, tx, ty, { pickVariant: () => this.pickVariant(mat) });
+      const res = DOC.bucketFillQuad(doc, db, layer, qx, qy, { pickVariant: () => this.pickVariant(mat) });
       if (!res || res.noop || !res.changed.length) { this._pending = null; return; }
       this._rev++; doc.dirty = true;
       Render.invalidateCells(doc, db, res.changed);
       this.commitAction(); UI.refreshPanels(); this.requestRender();
       const fromLabel = start.key ? (start.extra ? '装饰瓦片' : ((db.materials.get(start.key) || {}).label || start.key)) : '空地';
-      UI.toast('油漆桶：' + fromLabel + ' → ' + mat.label + '（' + res.region + ' 个瓦片，可 Ctrl+Z 撤销）', 'ok');
+      let extra = '';
+      if (res.diag || res.nomatch) extra = '（跳过 ' + ((res.diag || 0) + (res.nomatch || 0)) + ' 个 ¼ 格）';
+      UI.toast('油漆桶：' + fromLabel + ' → ' + mat.label + '（' + res.region + ' 个 ¼ 格，可 Ctrl+Z 撤销）' + extra, 'ok');
     },
 
     // ---------------- 对象命中 / 移动 ----------------
@@ -1557,10 +1493,10 @@
         cv.setPointerCapture(e.pointerId);
         const erase = btn === 2 || tool === 'eraser';
         this.beginAction();
+        this._skip = { diag: 0, nomatch: 0 };
         this.drag = { mode: 'paint', erase, layer, lastU: null };
         if (this.paintAt(w, erase, layer)) { this.requestRender(); UI.updateDirty(); }
-        if (this.isOffsetErode(layer)) this.drag.lastU = { x: Math.round(w.x / this.doc.tilewidth), y: Math.round(w.y / this.doc.tileheight) };
-        else this.drag.lastU = { x: Math.floor(w.x / this.doc.tilewidth), y: Math.floor(w.y / this.doc.tileheight) };
+        this.drag.lastU = { x: Math.floor(w.x / (this.doc.tilewidth / 2)), y: Math.floor(w.y / (this.doc.tileheight / 2)) };
         return;
       }
       if (tool === 'rect') {
@@ -1712,7 +1648,7 @@
       const d = this.drag; this.drag = null;
       Render.canvas.classList.remove('panning');
       try { Render.canvas.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-      if (d.mode === 'paint') { this.commitAction(); UI.refreshPanels(); this.requestRender(); }
+      if (d.mode === 'paint') { this.commitAction(); UI.refreshPanels(); this.requestRender(); this._toastPaintSkip(); }
       else if (d.mode === 'rect') { this.applyRect(d.rect, d.erase); this.commitAction(); UI.refreshPanels(); this.requestRender(); }
       else if (d.mode === 'create-rect') { const kind = this.state.pendingAdd; if (kind === 'smart') this.createSmartZones(d.rect, d.startW); else if (kind) this.finishCreateRect(kind, d.rect, d.startW); else this.cancelCreate(); }
       else if (d.mode === 'object-move' || d.mode === 'vertex' || d.mode === 'resize' || d.mode === 'resize-deco') { this.commitAction(); UI.renderInspector(); this.requestRender(); }
@@ -1785,7 +1721,6 @@
       else if (k === 'r') this.setTool('rect');
       else if (k === 'i') this.setTool('picker');
       else if (k === 'h') this.setTool('pan');
-      else if (k === 'm') this.setEditMode(this.isOffsetMode() ? 'tile' : 'offset');
       else if (k === 'f') { Render.fit(this.doc); this.requestRender(); UI.updateStatus(); }
       else if (k === 'g') { if (e.shiftKey) { this.state.showGrid = !this.state.showGrid; UI.renderChrome(); this.requestRender(); } else this.setTool('bucket'); }
       else if (e.key === 'Delete' || e.key === 'Backspace') { if (this.state.selObj) { e.preventDefault(); this.deleteSelectedObject(); } }

@@ -20,7 +20,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     await b.waitFor(`!!(__editor.doc && __editor.doc.name==='role_test') && document.getElementById('busy').classList.contains('hidden')`, 20000);
     await b.eval(`(function(){ const R=ME.Render, d=__editor.doc; R.view.zoom=0.12; R.view.x=(d.width*d.tilewidth - R.cssSize().w/0.12)/2; R.view.y=(d.height*d.tileheight - R.cssSize().h/0.12)/2; __editor.requestRender(); })()`);
     await sleep(250);
-    await b.eval(`window.__tp = function(tx,ty){ const R=ME.Render, cv=R.canvas, r=cv.getBoundingClientRect(), d=__editor.doc; const s=R.worldToScreen((tx+0.5)*d.tilewidth,(ty+0.5)*d.tileheight); return {x:r.left+s.x, y:r.top+s.y}; };`);
+    await b.eval(`window.__tp = function(tx,ty){ const R=ME.Render, cv=R.canvas, r=cv.getBoundingClientRect(), d=__editor.doc; const s=R.worldToScreen((tx+0.75)*d.tilewidth,(ty+0.75)*d.tileheight); return {x:r.left+s.x, y:r.top+s.y}; };`);
     async function clickTile(tx, ty) { const p = await b.eval(`window.__tp(${tx},${ty})`); await b.mouse('mouseMoved', p.x, p.y, {}); await b.mouse('mousePressed', p.x, p.y, { buttons: 1 }); await b.mouse('mouseReleased', p.x, p.y, { buttons: 0 }); await sleep(40); }
     const gsum = (name) => b.eval(`Array.from(__editor.doc.stack.find(l=>l.name===${JSON.stringify(name)}).grid).reduce((a,b)=>a+b,0)`);
     const tileAt = (name, tx, ty) => b.eval(`(function(){ const d=__editor.doc, l=d.stack.find(x=>x.name===${JSON.stringify(name)}); if(!l) return 'nolayer'; const t=ME.DOC.layerTileAt(d, __editor.db, l, ${tx}, ${ty}); return t ? __editor.db.tilesById.get(t.tileId).name + (t.flags?'#'+t.flags:'') : 'null'; })()`);
@@ -31,7 +31,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     log('1) grass bucket on solid dirt: dirt=', await gsum('dirt'), '(expect 0)');
 
     // 2) 泥土墙画 5x5 方块 (4..8,3..7)；选水（墙体）油漆桶点方块中心 → 泥土必须被清掉（不能残留在水底下）
-    await b.eval(`__editor.selectMaterial('dirt'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
+    await b.eval(`__editor.selectMaterial('dirt'); __editor.setTool('brush'); __editor.setBrushSize(2);`);
     for (let ty = 3; ty <= 7; ty++) for (let tx = 4; tx <= 8; tx++) await clickTile(tx, ty);
     log('2a) dirt block painted: dirt=', await gsum('dirt'), '(expect 25)');
     await b.eval(`__editor.selectMaterial('water'); __editor.setTool('bucket');`);
@@ -44,7 +44,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     // 3) 桥（叠层）画在水面上：不能挖掉水，不能出现草地环；桥图层应在最上面
     await b.eval(`__editor.selectMaterial('bridge');`);
     log('3a) bridge layer order:', await b.eval(`__editor.doc.stack.map(l=>l.name).join(',')`), '| role=', await b.eval(`ME.DOC.matRole(__editor.db.materials.get('bridge'))`));
-    await b.eval(`__editor.setTool('brush'); __editor.setBrushSize(1);`);
+    await b.eval(`__editor.setTool('brush'); __editor.setBrushSize(2);`);
     await clickTile(5, 5); await clickTile(6, 5); await clickTile(7, 5);
     log('3b) bridge painted on water: water=', await gsum('water'), '(expect 25, unchanged) bridge=', await gsum('bridge'), '(expect 3) | tile(6,5) bridge=', await tileAt('bridge', 6, 5), 'water=', await tileAt('water', 6, 5));
     await sleep(150);
@@ -57,7 +57,7 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     await b.eval(`__editor.undo()`);
 
     // 5) 油漆桶水（墙体）点被泥土围住的草地：草地→水，同格泥土/其它非地面全清
-    await b.eval(`__editor.selectMaterial('grass'); __editor.setTool('brush'); __editor.setBrushSize(1);`);
+    await b.eval(`__editor.selectMaterial('grass'); __editor.setTool('brush'); __editor.setBrushSize(2);`);
     // 画一圈 1 格厚泥土环 (1..6,1..5) 围住 (2..5,2..4)
     await b.eval(`__editor.selectMaterial('dirt');`);
     for (let ty = 1; ty <= 5; ty++) for (let tx = 1; tx <= 6; tx++) if (tx === 1 || tx === 6 || ty === 1 || ty === 5) await clickTile(tx, ty);
