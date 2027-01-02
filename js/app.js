@@ -995,22 +995,30 @@
       return v;
     },
     brushSize() { return Math.max(1, Math.min(7, this.state.brushSize | 0)); },
-    // 偏移格笔刷：以角点 (ox,oy) 为中心画 N×N 个偏移格（每个 = 1 瓦片大小、中心在瓦片角点）
-    paintOffsetBrush(ox, oy, val, layer, outCells, skip, coarseTile) {
-      const doc = this.doc, db = this.db;
-      const n = this.brushSize(), off = (n - 1) >> 1;
-      const mat = db.materials.get(layer.mat);
-      const W = doc.width, H = doc.height;
-      let ok = false;
+    // 以角点 (ox,oy) 为中心画 N×N 个偏移格（每个 = 1 瓦片大小、中心在瓦片角点）→ 收集成一批偏移格
+    brushCells(ox, oy) {
+      const doc = this.doc, n = this.brushSize(), off = (n - 1) >> 1;
+      const W = doc.width, H = doc.height, out = [];
       for (let dy = 0; dy < n; dy++) for (let dx = 0; dx < n; dx++) {
         const gx = ox - off + dx, gy = oy - off + dy;
         if (gx < 0 || gy < 0 || gx > W || gy > H) continue;
-        const r = DOC.paintOffsetCell(doc, db, layer, gx, gy, val, val ? this.pickVariant(mat) : null, outCells, coarseTile);
-        if (r === 'ok') ok = true;
-        else if (skip && r === 'diag') skip.diag++;
-        else if (skip && r === 'nomatch') skip.nomatch++;
+        out.push([gx, gy]);
       }
-      return ok;
+      return out;
+    },
+    // 批量落笔（偏移格数组）：地面整批吸附图案，墙体/叠层逐格原子生效
+    paintCells(cells, val, layer, coarseTile) {
+      const doc = this.doc, db = this.db;
+      if (!doc || !layer || layer.kind !== 'tile' || !layer.mat) return false;
+      const mat = db.materials.get(layer.mat);
+      if (!mat || !cells.length) return false;
+      if (!this._skip) this._skip = { diag: 0, nomatch: 0 };
+      const out = new Set();
+      const r = DOC.paintOffsetCells(doc, db, layer, cells, val, val ? () => this.pickVariant(mat) : null, out, coarseTile);
+      if (r === 'diag') this._skip.diag++;
+      else if (r === 'nomatch') this._skip.nomatch++;
+      if (out.size) { this._rev++; doc.dirty = true; Render.invalidateCells(doc, db, [...out]); return true; }
+      return false;
     },
     _toastPaintSkip() {
       const s = this._skip; this._skip = null;
@@ -1027,30 +1035,31 @@
       const tw = doc.tilewidth, th = doc.tileheight;
       const ox = Math.round(w.x / tw), oy = Math.round(w.y / th);
       if (ox < 0 || oy < 0 || ox > doc.width || oy > doc.height) return false;
-      if (!this._skip) this._skip = { diag: 0, nomatch: 0 };
       const coarseTile = { tx: clamp(Math.floor(w.x / tw), 0, doc.width - 1), ty: clamp(Math.floor(w.y / th), 0, doc.height - 1) };
-      const cells = new Set();
-      this.paintOffsetBrush(ox, oy, erase ? 0 : 1, layer, cells, this._skip, coarseTile);
-      if (cells.size) { this._rev++; doc.dirty = true; Render.invalidateCells(doc, db, [...cells]); return true; }
-      return false;
+      return this.paintCells(this.brushCells(ox, oy), erase ? 0 : 1, layer, coarseTile);
     },
     strokeTo(w, d) {
       const layer = d.layer; if (!layer || !layer.mat) return;
       const doc = this.doc;
-      const tw = doc.tilewidth, th = doc.tileheight;
+      const tw = doc.tilewidth, th = doc.tileheight, W = doc.width, H = doc.height;
       const ox = Math.round(w.x / tw), oy = Math.round(w.y / th);
-      let changed = false;
+      // 这一步移动覆盖到的偏移格（含中间插值）合成一批，避免逐格吸附走样
+      const pts = [];
       if (d.lastU && (d.lastU.x !== ox || d.lastU.y !== oy)) {
         const x0 = d.lastU.x, y0 = d.lastU.y, dx = ox - x0, dy = oy - y0;
         const steps = Math.max(Math.abs(dx), Math.abs(dy));
-        for (let i = 1; i < steps; i++) {
-          const ux = Math.round(x0 + dx * i / steps), uy = Math.round(y0 + dy * i / steps);
-          if (this.paintAt({ x: ux * tw, y: uy * th }, d.erase, layer)) changed = true;
-        }
+        for (let i = 1; i < steps; i++) pts.push([Math.round(x0 + dx * i / steps), Math.round(y0 + dy * i / steps)]);
       }
-      if (this.paintAt(w, d.erase, layer)) changed = true;
+      pts.push([ox, oy]);
+      const seen = new Set(); const cells = [];
+      for (const p of pts) for (const c of this.brushCells(p[0], p[1])) {
+        const k = c[0] + ',' + c[1];
+        if (seen.has(k)) continue;
+        seen.add(k); cells.push(c);
+      }
       d.lastU = { x: ox, y: oy };
-      if (changed) { this.requestRender(); UI.updateDirty(); }
+      const coarseTile = { tx: clamp(Math.floor(w.x / tw), 0, W - 1), ty: clamp(Math.floor(w.y / th), 0, H - 1) };
+      if (this.paintCells(cells, d.erase ? 0 : 1, layer, coarseTile)) { this.requestRender(); UI.updateDirty(); }
     },
     // 矩形填充（偏移格）：拖拽范围覆盖到的偏移格全部处理；只点一下 = 单个偏移格
     applyRect(rect, erase) {
@@ -1067,12 +1076,13 @@
       }
       cx0 = Math.max(0, cx0); cx1 = Math.min(W, cx1); cy0 = Math.max(0, cy0); cy1 = Math.min(H, cy1);
       const coarseTile = { tx: clamp(Math.floor((x0 + x1) / 2 / tw), 0, W - 1), ty: clamp(Math.floor((y0 + y1) / 2 / th), 0, H - 1) };
-      const cells = new Set(); const skip = { diag: 0, nomatch: 0 };
-      for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) {
-        const r = DOC.paintOffsetCell(doc, db, layer, cx, cy, erase ? 0 : 1, erase ? null : this.pickVariant(mat), cells, coarseTile);
-        if (r === 'diag') skip.diag++; else if (r === 'nomatch') skip.nomatch++;
-      }
-      this._skip = skip;
+      const list = [];
+      for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) list.push([cx, cy]);
+      if (!list.length) return;
+      const cells = new Set();
+      this._skip = { diag: 0, nomatch: 0 };
+      const r = DOC.paintOffsetCells(doc, db, layer, list, erase ? 0 : 1, erase ? null : () => this.pickVariant(mat), cells, coarseTile);
+      if (r === 'diag') this._skip.diag++; else if (r === 'nomatch') this._skip.nomatch++;
       this._toastPaintSkip();
       if (cells.size) { this._rev++; doc.dirty = true; Render.invalidateCells(doc, db, [...cells]); this.requestRender(); }
     },
