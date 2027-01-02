@@ -673,8 +673,16 @@
       const inPrimary = mat.tiles.some((t) => t.tsjRel === primaryRel);
       const hasStructure = mat.tiles.some((t) => t.fromWang || t.hasCover || (t.collision && t.collision.length) || t.shape);
       mat.hidden = !inPrimary && !hasStructure && mat.tiles.length <= 1;
-      // 完整材质 = 整格材质(full) 或 13 种图案齐全的墙体材质(quad)；其余 partial 材质是大地形的边缘/碎片（非完整材质），不进材质面板
-      mat.complete = mat.kind === 'full' || mat.kind === 'quad';
+      // 大材质的一部分（地形外沿 / 断崖 / 边缘 / 破口等碎片）：不进材质面板，但已有地图图层照常保留、可编辑
+      //   · 名字带 rim（沉船外沿）/ shelf（蚁穴断崖）/ welt（地狱边缘）/ breach（沉船破口）
+      //   · 其余 partial 里，既没有整格图案 15、也不是密道叠层（树叶/藤蔓/海草/通风叶/树根/风滚草：{8,12,13} 或 {9,12,13}）
+      //     的零碎单张（下水道入口2 / 沉船入口等）
+      const FRAGMENT_RE = /(^|_)rim(_|$)|_(shelf|welt|breach)$/;
+      const shortcutOverlay = [8, 12, 13].every((p) => mat.patterns.has(p)) || [9, 12, 13].every((p) => mat.patterns.has(p));
+      mat.fragment = FRAGMENT_RE.test(mat.key)
+        || (mat.kind === 'partial' && !mat.patterns.has(15) && !shortcutOverlay);
+      // 完整材质 = 整格(full) / 13 图案墙体(quad) / 可整格铺的完整地面(desert 沙地、grass2 苔草、shipwreck_mahogany、shipwreck_weathered 等 partial 带 15) / 密道叠层
+      mat.complete = !mat.fragment;
       // 代表瓦片（画材质色块用）：覆盖最多、flags=0、变体最小
       let best = mat.tiles[0], bestScore = -1;
       for (const t of mat.tiles) {

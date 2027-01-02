@@ -47,7 +47,10 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
       let gridBad=0;
       for (const l of d.stack) { if (l.kind!=='tile') continue; for (let i=0;i<l.pat.length;i++) if ((l.grid[i]?1:0)!==(l.pat[i]?1:0)) gridBad++; }
       const pal=[...document.querySelectorAll('#matPalette .mat-item')].map(b=>b.dataset.mat);
-      const partialInPal = pal.filter(k => { const m=db.materials.get(k); return !m || m.kind==='partial'; });
+      const fragmentInPal = pal.filter(k => { const m=db.materials.get(k); return !m || m.fragment; });
+      const needPal = ['desert','grass2','shipwreck_mahogany','shipwreck_weathered','foliage','vine','seaweed','vent','root','tumbleweed'];
+      const missingPal = needPal.filter(k => !pal.includes(k));
+      const fragFlags = ['shipwreck_rim_sweep','shipwreck_rim_bow','ant_hell_shelf','hel_welt','shipwreck_breach'].map(k => (db.materials.get(k)||{}).fragment);
       const labels = ['savana','savana_wall','gobi','gobi_wall','grass','shipwreck_rim_sweep'].map(k => k+'='+db.materials.get(k).label);
       const badLabel = ['savana','savana_wall','gobi','gobi_wall','grass'].filter(k => !/[\u4e00-\u9fff]/.test(db.materials.get(k).label));
       return JSON.stringify({
@@ -56,9 +59,9 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
         hasSnapBox: !!document.getElementById('tgSnap'),
         brushSizes: [...document.querySelectorAll('#brushBar [data-size]')].map(b=>b.dataset.size).join(','),
         patChecked: checked, patBad, gridBad,
-        palCount: pal.length, partialInPal: partialInPal.join(','),
+        palCount: pal.length, fragmentInPal: fragmentInPal.join(','), missingPal: missingPal.join(','), fragFlags,
         labels, badLabel: badLabel.join(','),
-        complete: { desert: db.materials.get('desert').complete, grass: db.materials.get('grass').complete, castle: db.materials.get('castle').complete },
+        complete: { desert: db.materials.get('desert').complete, grass2: db.materials.get('grass2').complete, mahogany: db.materials.get('shipwreck_mahogany').complete, grass: db.materials.get('grass').complete, castle: db.materials.get('castle').complete },
       });
     })()`);
     const bj = JSON.parse(bres);
@@ -69,9 +72,11 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     check('brush sizes are offset cells 1,2,3,5', bj.brushSizes === '1,2,3,5', bj.brushSizes);
     check('imported pat matches actual tile mask', bj.patBad === 0, bj.patChecked + ' checked');
     check('grid derived from pat', bj.gridBad === 0);
-    check('material palette has no partial materials', bj.palCount > 20 && bj.partialInPal === '', bj.palCount + ' / ' + bj.partialInPal);
+    check('material palette hides fragments only', bj.palCount > 20 && bj.fragmentInPal === '', bj.palCount + ' / ' + bj.fragmentInPal);
+    check('complete grounds & shortcut overlays are in palette', bj.missingPal === '', bj.missingPal);
     check('local materials translated from assets i18n', bj.badLabel === '', bj.labels.join(' '));
-    check('partial materials flagged incomplete', bj.complete.desert === false && bj.complete.grass === true && bj.complete.castle === true);
+    check('complete grounds flagged complete', bj.complete.desert === true && bj.complete.grass2 === true && bj.complete.mahogany === true && bj.complete.grass === true && bj.complete.castle === true, JSON.stringify(bj.complete));
+    check('rim/shelf/welt/breach fragments flagged', bj.fragFlags.every(Boolean), JSON.stringify(bj.fragFlags));
 
     // ===== C) 新图：偏移格编辑（真实鼠标点击） =====
     await b.eval(`(function(){ __editor.doc.dirty=false; document.getElementById('btnOpen').click(); document.getElementById('newName').value='offset_test'; document.getElementById('newW').value='10'; document.getElementById('newH').value='8'; document.getElementById('btnCreate').click(); })()`);
