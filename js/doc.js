@@ -150,7 +150,7 @@
         const layer = {
           kind: 'tile', id: raw.id, name: raw.name || 'layer', visible: raw.visible !== false,
           properties: clone(raw.properties || []), extra: pickExtra(raw, TILE_KNOWN), mat: null,
-          grid: new Uint8Array(N), pat: new Uint8Array(N), varTile: new Uint8Array(N),
+          grid: new Uint8Array(N), pat: new Uint8Array(N), raw: new Uint8Array(N), varTile: new Uint8Array(N),
           origGid: new Uint32Array(N), extraTiles: new Map(),
         };
         // 主材质 = 出现最多的材质；其它材质 / 未知瓦片进 extraTiles 原样保留
@@ -174,6 +174,7 @@
           layer.origGid[i] = info.rawGid >>> 0;
           if (info.unknown || info.tile.material !== primary) { layer.extraTiles.set(i, info.rawGid >>> 0); continue; }
           layer.pat[i] = info.pat || 0;
+          layer.raw[i] = layer.pat[i];
           layer.grid[i] = layer.pat[i] ? 1 : 0;
           layer.varTile[i] = info.tile.variant;
         }
@@ -254,7 +255,7 @@
     const N = doc.width * doc.height;
     return {
       kind: 'tile', id: doc.nextLayerId++, name: name || 'layer', visible: true, properties: [], extra: {},
-      mat: mat || null, grid: new Uint8Array(N), pat: new Uint8Array(N), varTile: new Uint8Array(N),
+      mat: mat || null, grid: new Uint8Array(N), pat: new Uint8Array(N), raw: new Uint8Array(N), varTile: new Uint8Array(N),
       origGid: new Uint32Array(N), extraTiles: new Map(),
     };
   }
@@ -280,6 +281,7 @@
     const floor = makeTileLayer(doc, opts.floorMat, opts.floorMat);
     floor.grid.fill(1);
     floor.pat.fill(15);
+    floor.raw.fill(15);
     const vars = fm && fm.variants.length ? fm.variants : [0];
     for (let i = 0; i < N; i++) floor.varTile[i] = vars[(Math.random() * vars.length) | 0];
     floor.origGid.fill(MOD);
@@ -288,6 +290,7 @@
       const wall = makeTileLayer(doc, opts.wallMat, opts.wallMat);
       wall.grid.fill(1);
       wall.pat.fill(15);
+      wall.raw.fill(15);
       wall.origGid.fill(MOD);
       doc.stack.push(wall);
     }
@@ -306,6 +309,16 @@
     }
     return layer.pat[ci] || 0;
   }
+  // 地面图层的「期望占位」：用户真正画过的象限（raw）；pat 只是它按可用瓦片图案吸附后的显示结果。
+  // 例：沙地只有半格图案，单点偏移格先吸附成上半格 12（pat=12），raw 仍是 8（只画了 TL）；
+  // 接着竖着往下画一格时 raw=8|1=9 → 正好左半格 9，不会因为 pat 里多出来的 TR 而变成整格 15。
+  function baseRaw(doc, db, layer, ci) {
+    if (layer.extraTiles && layer.extraTiles.has(ci)) {
+      const t = db.tileFromGid(layer.extraTiles.get(ci), doc);
+      return t ? db.transformMask(t.tile.mask, t.flags) : 0;
+    }
+    return (layer.raw ? layer.raw[ci] : layer.pat[ci]) || 0;
+  }
 
   // 材质能否精确表示某个图案（瓦片库里有该图案的瓦片）
   function matHasPat(mat, pat) {
@@ -322,8 +335,11 @@
     for (const e of plan.values()) {
       const l = e.layer, ci = e.ci;
       const hadExtra = l.extraTiles && l.extraTiles.has(ci);
-      if (l.pat[ci] === e.pat && !hadExtra && l.origGid[ci] === MOD) continue;
+      const rawNext = e.raw !== undefined ? e.raw : e.pat;
+      const rawChanged = !!(l.raw && l.raw[ci] !== rawNext);
+      if (l.pat[ci] === e.pat && !rawChanged && !hadExtra && l.origGid[ci] === MOD) continue;
       l.pat[ci] = e.pat;
+      if (l.raw) l.raw[ci] = rawNext;
       l.grid[ci] = e.pat ? 1 : 0;
       if (hadExtra) l.extraTiles.delete(ci);
       l.origGid[ci] = MOD;
@@ -383,25 +399,28 @@
     const role = matRole(mat);
     const idx = doc.stack.indexOf(layer);
     const plan = new Map();
-    const put = (l, np) => plan.set(l.id, { layer: l, ci, pat: np });
+    const put = (l, np, raw) => plan.set(l.id, { layer: l, ci, pat: np, raw });
     // 把某图层在这些象限清掉；剩下对角 / 没有对应瓦片时自动再修掉一个象限（只多删不加）
+    // 注意：清除按「显示图案 pat」算（不是 raw）——沙地单角 raw 会显示成半格，清掉另一角时才能挪到另一半格
     const clearBits = (l) => {
+      const lm = db.materials.get(l.mat);
       const bp = basePat(doc, db, l, ci);
       if (!(bp & bits)) return 'skip';
       let np = bp & ~bits;
-      if (np === 5 || np === 10 || (np && !matHasPat(db.materials.get(l.mat), np))) {
+      if (np === 5 || np === 10 || (np && !matHasPat(lm, np))) {
         const cleared = bp & ~np;
         np = trimAfterClear(doc, db, l, ci, np, tx, ty, cleared);
       }
-      put(l, np);
+      put(l, np, np);
       return 'ok';
     };
 
     if (val) {
       const bp = basePat(doc, db, layer, ci);
-      let np;
+      let np, rawOut;
       if (role === 'ground') {
-        np = snapGroundPat(doc, db, layer, tx, ty, bp | bits, null);
+        rawOut = baseRaw(doc, db, layer, ci) | bits;
+        np = snapGroundPat(doc, db, layer, tx, ty, rawOut, null, null);
         if (!np) return 'nomatch';
       } else if (role === 'wall') {
         np = bp | bits;
@@ -415,7 +434,7 @@
           else { np = bestSubsetPat(mat, np); if (!np) return 'nomatch'; }
         }
       }
-      put(layer, np);
+      put(layer, np, rawOut);
       if (role === 'ground') {
         for (let i = idx + 1; i < doc.stack.length; i++) {
           const l = doc.stack[i];
@@ -445,7 +464,7 @@
         if (!(bp & bits)) return 'noop';
         let np = bp & ~bits;
         if (np === 5 || np === 10 || (np && !matHasPat(mat, np))) np = trimAfterClear(doc, db, layer, ci, np, tx, ty, bp & ~np);
-        put(layer, np);
+        put(layer, np, np);
       }
     }
 
@@ -556,11 +575,12 @@
     }
     return s;
   }
-  // 地面材质的「最近可用图案」：期望占位 D 不一定有对应瓦片（如沙地只有 3/6/9/12/15 半格图案，没有单角 1/2/4/8）。
-  // 规则：有就用；否则先比覆盖 D 的象限数（覆盖得多优先——三格会补成整格 15，便于把一格填满），
-  // 再比多占的象限（越少越好：单角补成半格 → 与相邻地面形成半格锯齿衔接）；同样好时比与邻格同层占位的连通数，
-  // 最后偏好上下半格 12/3。
-  function snapGroundPat(doc, db, layer, tx, ty, D, dmap) {
+  // 地面材质的「最近可用图案」：期望占位 D（raw）不一定有对应瓦片（如沙地只有 3/6/9/12/15 半格图案，没有单角 1/2/4/8）。
+  // 规则：有就用；否则按 2*覆盖象限 - 2*多占象限 + 方向偏好 评分：
+  //   · dir='v'（竖着画）优先左右半格 9/6，dir='h'（横着画）优先上下半格 12/3，dir=null 时最后偏好上下半格；
+  //     这样竖向边界就是半格竖边、横向边界就是半格横边（三格时竖着画落成左右半格、横着画落成上下半格）；
+  //   · 同样好时比与邻格同层期望占位（dmap）的连通数。
+  function snapGroundPat(doc, db, layer, tx, ty, D, dmap, dir) {
     if (!D) return 0;
     const mat = db.materials.get(layer.mat);
     if (!mat) return 0;
@@ -571,7 +591,8 @@
       const overlap = popcount4(p & D);
       if (!overlap) continue;
       const extra = popcount4(p & ~D);
-      const key = [overlap, -extra, quadNeighborScore(doc, db, layer, tx, ty, p, dmap), (p === 12 || p === 3) ? 1 : 0];
+      const orient = dir === 'v' ? ((p === 9 || p === 6) ? 1 : 0) : dir === 'h' ? ((p === 12 || p === 3) ? 1 : 0) : 0;
+      const key = [overlap * 2 - extra * 2 + orient, -extra, quadNeighborScore(doc, db, layer, tx, ty, p, dmap), (p === 12 || p === 3) ? 1 : 0];
       if (!bestKey || cmpKey(key, bestKey) > 0) { bestKey = key; best = p; }
     }
     return best;
@@ -681,7 +702,7 @@
   //   · 地面：先把整批偏移格覆盖的象限按格汇总成期望占位，再统一吸附可用图案、统一清上方图层
   //     （逐格吸附会让整格填不满、边界走样：如 2×2 偏移格笔刷中间那格本应 15 却停在半格）；
   //   · 墙体 / 叠层：逐格走 paintOffsetCell（各自原子生效，对角跳过）。
-  function paintOffsetCells(doc, db, layer, cells, val, variant, outCells, coarseTile) {
+  function paintOffsetCells(doc, db, layer, cells, val, variant, outCells, coarseTile, dir) {
     if (!layer || layer.kind !== 'tile' || !layer.mat) return 'noop';
     const mat = db.materials.get(layer.mat);
     if (!mat) return 'noop';
@@ -709,7 +730,7 @@
     }
     if (!bitsOf.size) return 'noop';
     const plan = new Map();
-    const put = (l, ci, np) => plan.set(l.id + ':' + ci, { layer: l, ci, pat: np });
+    const put = (l, ci, np, raw) => plan.set(l.id + ':' + ci, { layer: l, ci, pat: np, raw });
     if (!val) {
       // 擦除：只擦这些象限（有半格图案的地面收敛成半格；只有整格的材质整格擦掉）
       for (const [ci, bits] of bitsOf) {
@@ -720,16 +741,16 @@
           const cleared = bp & ~np;
           np = trimAfterClear(doc, db, layer, ci, np, ci % W, (ci / W) | 0, cleared);
         }
-        put(layer, ci, np);
+        put(layer, ci, np, np);
       }
     } else {
       const dmap = new Map();
-      for (const [ci, bits] of bitsOf) dmap.set(ci, basePat(doc, db, layer, ci) | bits);
-      for (const [ci, D] of dmap) {
+      for (const [ci, bits] of bitsOf) dmap.set(ci, baseRaw(doc, db, layer, ci) | bits);
+      for (const [ci, raw] of dmap) {
         const tx = ci % W, ty = (ci / W) | 0;
-        const P = snapGroundPat(doc, db, layer, tx, ty, D, dmap);
+        const P = snapGroundPat(doc, db, layer, tx, ty, raw, dmap, dir || null);
         if (!P) return 'nomatch';
-        put(layer, ci, P);
+        put(layer, ci, P, raw);
       }
       // 清掉上方所有图层的这些象限（按层 + 格汇总后一次性收敛，避免逐象限裁剪）
       for (let i = idx + 1; i < doc.stack.length; i++) {
@@ -744,7 +765,7 @@
             const cleared = bp & ~np;
             np = trimAfterClear(doc, db, l, ci, np, ci % W, (ci / W) | 0, cleared);
           }
-          put(l, ci, np);
+          put(l, ci, np, np);
         }
       }
     }
@@ -921,7 +942,7 @@
     if (l.kind === 'tile') {
       return {
         kind: 'tile', id: l.id, name: l.name, visible: l.visible, properties: clone(l.properties),
-        extra: clone(l.extra), mat: l.mat, grid: new Uint8Array(l.grid), pat: new Uint8Array(l.pat),
+        extra: clone(l.extra), mat: l.mat, grid: new Uint8Array(l.grid), pat: new Uint8Array(l.pat), raw: new Uint8Array(l.raw || l.pat),
         varTile: new Uint8Array(l.varTile), origGid: new Uint32Array(l.origGid), extraTiles: new Map(l.extraTiles),
       };
     }
@@ -937,7 +958,7 @@
     if (l.kind === 'tile') {
       return {
         kind: 'tile', id: l.id, name: l.name, visible: l.visible, properties: clone(l.properties),
-        extra: clone(l.extra), mat: l.mat, grid: new Uint8Array(l.grid), pat: new Uint8Array(l.pat),
+        extra: clone(l.extra), mat: l.mat, grid: new Uint8Array(l.grid), pat: new Uint8Array(l.pat), raw: new Uint8Array(l.raw || l.pat),
         varTile: new Uint8Array(l.varTile), origGid: new Uint32Array(l.origGid), extraTiles: new Map(l.extraTiles),
       };
     }

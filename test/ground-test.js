@@ -57,7 +57,52 @@ const ASSETS = process.env.ME_ASSETS || '../florr2/assets';
     check('visible material: TL of hole is grass, TR stays sand', gj.visTL === 'grass' && gj.visTR === 'desert', gj.visTL + ',' + gj.visTR);
     check('no diagonal patterns after ground edits', gj.diag === 0, gj.diag);
 
+    // ===== A2) 竖向 / 横向边界适配（方向感知吸附：竖着画落左右半格 9/6，横着画落上下半格 12/3） =====
+    const vres = await b.eval(`(function(){
+      const app=__editor, db=app.db, d=app.doc, DOC=ME.DOC;
+      const sand=d.stack.find(l=>l.mat==='desert'), grass=d.stack.find(l=>l.mat==='grass');
+      const P=(x,y)=>sand.pat[y*d.width+x];
+      // 找 7×7 纯草地区域
+      let spot=null;
+      for(let ty=5;ty<d.height-12&&!spot;ty++) for(let tx=5;tx<d.width-12;tx++){
+        let ok=true;
+        for(let y=ty;y<ty+7&&ok;y++) for(let x=tx;x<tx+7;x++){ if (grass.pat[y*d.width+x]!==15) { ok=false; break; } for (const l of d.stack){ if (l.kind!=='tile'||l.mat==='grass') continue; if (l.pat[y*d.width+x]) { ok=false; break; } } }
+        if(ok) { spot={tx,ty}; break; }
+      }
+      if(!spot) return JSON.stringify({spot:null});
+      const sx=spot.tx+1, sy=spot.ty+1;
+      app.selectMaterial('desert');
+      const sandLayer=app.getActiveTileLayer();
+      app.setBrushSize(1);
+      // 竖向拖拽（paintAt + strokeTo，等同鼠标按住往下拖）
+      app._lastClick=null;
+      app.paintAt({x:(sx+1)*512, y:sy*512}, false, sandLayer);
+      const dd={layer:sandLayer, erase:false, lastU:{x:sx+1,y:sy}};
+      for (let k=1;k<=3;k++) app.strokeTo({x:(sx+1)*512, y:(sy+k)*512}, dd);
+      const vcol=[sy-1,sy,sy+1,sy+2,sy+3].map(y=>P(sx,y)+'/'+P(sx+1,y)).join(' ');
+      // 竖向连续点击（paintAt ×3）
+      app._lastClick=null;
+      const cx2=sx+4;
+      app.paintAt({x:cx2*512, y:(sy+1)*512}, false, sandLayer);
+      app.paintAt({x:cx2*512, y:(sy+2)*512}, false, sandLayer);
+      app.paintAt({x:cx2*512, y:(sy+3)*512}, false, sandLayer);
+      const vclick=[sy,sy+1,sy+2,sy+3].map(y=>P(cx2-1,y)+'/'+P(cx2,y)).join(' ');
+      // 横向拖拽
+      app._lastClick=null;
+      app.paintAt({x:(sx+1)*512, y:(sy+6)*512}, false, sandLayer);
+      const dh={layer:sandLayer, erase:false, lastU:{x:sx+1,y:sy+6}};
+      for (let k=1;k<=3;k++) app.strokeTo({x:(sx+1+k)*512, y:(sy+6)*512}, dh);
+      const hrow=[sx,sx+1,sx+2,sx+3,sx+4].map(x=>P(x,sy+5)+'/'+P(x,sy+6)).join(' ');
+      return JSON.stringify({spot, vcol, vclick, hrow});
+    })()`);
+    const vj = JSON.parse(vres);
+    log('A2) vertical / horizontal strokes:', vres);
+    check('vertical drag → 6/9 half-tile strip (vertical edges)', vj.vcol === '6/9 6/9 6/9 6/9 6/9', vj.vcol);
+    check('vertical clicks → 6/9 half-tile strip', vj.vclick === '6/9 6/9 6/9 6/9', vj.vclick);
+    check('horizontal drag → 3/12 half-tile band (horizontal edges)', vj.hrow === '3/12 3/12 3/12 3/12 3/12', vj.hrow);
+
     // 截图：把视图放到刚画的区域
+    await b.eval(`__editor.doc.dirty = false`);   // A2 用 app 落笔会置 dirty，切图前清掉避免弹保存确认
     await b.eval(`(function(){ const R=ME.Render, d=__editor.doc; const r=R.canvas.getBoundingClientRect(); R.view.zoom=0.55; R.view.x=43.5*512-(r.width/2)/R.view.zoom; R.view.y=31*512-(r.height/2)/R.view.zoom; __editor.state.showObjects=false; __editor.state.showLabels=false; __editor.state.showGrid=true; __editor.requestRender(); })()`);
     await sleep(350);
     await b.screenshot(path.join(OUT, '98-ground-transition.png'));
